@@ -11,6 +11,7 @@ benchmark/bench.pl
 lib/Text/VCardFast.pm
 t/Text-VCardFast.t
 t/Depth.t
+t/Options.t
 t/Errors.t
 t/Cases.t
 t/Create.t

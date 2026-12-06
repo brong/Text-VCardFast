@@ -1,6 +1,7 @@
 /* vparse.c : fast vcard parser */
 
 #include <ctype.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include <fcntl.h>
@@ -14,41 +15,52 @@ static int strcmpsafe(const char *a, const char *b)
    return strcmp(a, b);
 }
 
-/* taken from cyrus, but I wrote the code originally,
-   so I can relicence it -- Bron */
-static size_t roundup(size_t size)
-{
-    if (size < 32)
-        return 32;
-    if (size < 64)
-        return 64;
-    if (size < 128)
-        return 128;
-    if (size < 256)
-        return 256;
-    if (size < 512)
-        return 512;
-    return ((size + 1024) & ~1023);
-}
-
-#define buf_ensure(b, n) do { if ((b)->alloc < (b)->len + (n)) _buf_ensure((b), (n)); } while (0)
-#define buf_putc(b, c) do { buf_ensure((b), 1); (b)->s[(b)->len++] = (c); } while (0)
 #define LC(s) do { char *p; for (p = s; *p; p++) if (*p >= 'A' && *p <= 'Z') *p += ('a' - 'A'); } while (0)
 
-static void _buf_ensure(struct buf *buf, size_t n)
+/* returns non-zero if out of memory, leaving the buffer as it was.
+ * The size doubles, so a long value costs a few reallocs, not one per
+ * kilobyte (which made copying quadratic) */
+static int _buf_ensure(struct buf *buf, size_t n)
 {
-    size_t newalloc = roundup(buf->len + n);
+    size_t need = buf->len + n;
+    size_t newalloc = buf->alloc ? buf->alloc : 32;
+    char *s;
 
-    if (newalloc <= buf->alloc)
-        return;
+    if (need <= buf->alloc)
+        return 0;
 
-    buf->s = realloc(buf->s, newalloc);
+    while (newalloc < need) {
+        if (newalloc > SIZE_MAX / 2)
+            return -1;
+        newalloc *= 2;
+    }
+
+    s = realloc(buf->s, newalloc);
+    if (!s)
+        return -1;
+    buf->s = s;
     buf->alloc = newalloc;
+    return 0;
 }
 
+static int buf_putc(struct buf *buf, char c)
+{
+    if (buf->alloc < buf->len + 1 && _buf_ensure(buf, 1))
+        return -1;
+    buf->s[buf->len++] = c;
+    return 0;
+}
+
+/* NULL if out of memory */
 static char *buf_dup_cstring(struct buf *buf)
 {
-    char *ret = strndup(buf->s, buf->len);
+    char *ret = malloc(buf->len + 1);
+    if (!ret)
+        return NULL;
+    /* buf->s is NULL until the first character */
+    if (buf->len)
+        memcpy(ret, buf->s, buf->len);
+    ret[buf->len] = '\0';
     /* more space efficient than returning overlength buffers, and
      * you would just wind up mallocing another buffer anyway */
     buf->len = 0;
@@ -58,7 +70,8 @@ static char *buf_dup_cstring(struct buf *buf)
 static char *buf_dup_lcstring(struct buf *buf)
 {
     char *ret = buf_dup_cstring(buf);
-    LC(ret);
+    if (ret)
+        LC(ret);
     return ret;
 }
 
@@ -71,8 +84,12 @@ static void buf_free(struct buf *buf)
 
 
 #define NOTESTART() state->itemstart = state->p
-#define MAKE(X, Y) X = malloc(sizeof(struct Y)); memset(X, 0, sizeof(struct Y))
-#define PUTC(C) buf_putc(&state->buf, C)
+/* each of these returns PE_NOMEM from the calling function if an
+ * allocation fails; whatever was made so far is held by the state or
+ * the tree, and freed with it */
+#define MAKE(X, Y) do { if (!((X) = calloc(1, sizeof(struct Y)))) return PE_NOMEM; } while (0)
+#define PUTC(C) do { if (buf_putc(&state->buf, (C))) return PE_NOMEM; } while (0)
+#define DUP(X, E) do { if (!((X) = (E))) return PE_NOMEM; } while (0)
 #define INC(I) state->p += I
 
 /* just leaves it on the buffer */
@@ -164,7 +181,7 @@ static int _parse_param_key(struct vparse_state *state, int *haseq)
     while (*state->p) {
         switch (*state->p) {
         case '=':
-            state->param->name = buf_dup_lcstring(&state->buf);
+            DUP(state->param->name, buf_dup_lcstring(&state->buf));
             *haseq = 1;
             INC(1);
             return 0;
@@ -172,11 +189,11 @@ static int _parse_param_key(struct vparse_state *state, int *haseq)
         case ';': /* vcard 2.1 parameter with no value */
         case ':':
             if (state->barekeys) {
-                state->param->name = buf_dup_lcstring(&state->buf);
+                DUP(state->param->name, buf_dup_lcstring(&state->buf));
             }
             else {
-                state->param->name = strdup("type");
-                state->param->value = buf_dup_cstring(&state->buf);
+                DUP(state->param->name, strdup("type"));
+                DUP(state->param->value, buf_dup_cstring(&state->buf));
             }
             /* no INC - we need to see this char up a layer */
             return 0;
@@ -199,6 +216,27 @@ static int _parse_param_key(struct vparse_state *state, int *haseq)
     }
 
     return PE_KEY_EOF;
+}
+
+/* close the current parameter (with the buffer as its value if haseq)
+ * and start another of the same name, for a multiparam comma */
+static int _next_multiparam(struct vparse_state *state,
+                            struct vparse_param ***paramp, int haseq)
+{
+    struct vparse_param *next;
+
+    if (haseq)
+        DUP(state->param->value, buf_dup_cstring(&state->buf));
+    MAKE(next, vparse_param);
+    next->name = strdup(state->param->name);
+    if (!next->name) {
+        free(next);
+        return PE_NOMEM;
+    }
+    **paramp = state->param;
+    *paramp = &state->param->next;
+    state->param = next;
+    return 0;
 }
 
 static int _parse_entry_params(struct vparse_state *state)
@@ -277,12 +315,8 @@ repeat:
             loop:
             r = _parse_param_quoted(state, multiparam);
             if (r == PE_QSTRING_COMMA) {
-                char *name = strdup(state->param->name);
-                state->param->value = buf_dup_cstring(&state->buf);
-                *paramp = state->param;
-                paramp = &state->param->next;
-                MAKE(state->param, vparse_param);
-                state->param->name = name;
+                r = _next_multiparam(state, &paramp, /*haseq*/1);
+                if (r) return r;
                 INC(1);
                 goto loop;
             }
@@ -292,7 +326,7 @@ repeat:
         case ':':
             /* done - all parameters parsed */
             if (haseq)
-                state->param->value = buf_dup_cstring(&state->buf);
+                DUP(state->param->value, buf_dup_cstring(&state->buf));
             *paramp = state->param;
             state->param = NULL;
             INC(1);
@@ -301,7 +335,7 @@ repeat:
         case ';':
             /* another parameter to parse */
             if (haseq)
-                state->param->value = buf_dup_cstring(&state->buf);
+                DUP(state->param->value, buf_dup_cstring(&state->buf));
             *paramp = state->param;
             paramp = &state->param->next;
             INC(1);
@@ -318,13 +352,8 @@ repeat:
 
         case ',':
             if (multiparam) {
-                char *name = strdup(state->param->name);
-                if (haseq)
-                    state->param->value = buf_dup_cstring(&state->buf);
-                *paramp = state->param;
-                paramp = &state->param->next;
-                MAKE(state->param, vparse_param);
-                state->param->name = name;
+                r = _next_multiparam(state, &paramp, haseq);
+                if (r) return r;
                 INC(1);
                 break;
             }
@@ -347,19 +376,19 @@ static int _parse_entry_key(struct vparse_state *state)
     while (*state->p) {
         switch (*state->p) {
         case ':':
-            state->entry->name = buf_dup_lcstring(&state->buf);
+            DUP(state->entry->name, buf_dup_lcstring(&state->buf));
             INC(1);
             return 0;
 
         case ';':
-            state->entry->name = buf_dup_lcstring(&state->buf);
+            DUP(state->entry->name, buf_dup_lcstring(&state->buf));
             INC(1);
             return _parse_entry_params(state);
 
         case '.':
             if (state->entry->group)
                 return PE_ENTRY_MULTIGROUP;
-            state->entry->group = buf_dup_lcstring(&state->buf);
+            DUP(state->entry->group, buf_dup_lcstring(&state->buf));
             INC(1);
             break;
 
@@ -417,7 +446,7 @@ repeat:
             break;
 
         case ';':
-            state->value->s = buf_dup_cstring(&state->buf);
+            DUP(state->value->s, buf_dup_cstring(&state->buf));
             *valp = state->value;
             valp = &state->value->next;
             INC(1);
@@ -445,7 +474,7 @@ repeat:
 out:
     /* reaching the end of the file isn't a failure here,
      * it's just another type of end-of-value */
-    state->value->s = buf_dup_cstring(&state->buf);
+    DUP(state->value->s, buf_dup_cstring(&state->buf));
     *valp = state->value;
     state->value = NULL;
     return 0;
@@ -504,7 +533,7 @@ static int _parse_entry_value(struct vparse_state *state)
 out:
     /* reaching the end of the file isn't a failure here,
      * it's just another type of end-of-value */
-    state->entry->v.value = buf_dup_cstring(&state->buf);
+    DUP(state->entry->v.value, buf_dup_cstring(&state->buf));
     return 0;
 }
 
@@ -570,6 +599,8 @@ static void _free_state(struct vparse_state *state)
     _free_list(state->value);
     _free_entry(state->entry);
     _free_param(state->param);
+    _free_list(state->multival);
+    _free_list(state->multiparam);
 
     memset(state, 0, sizeof(struct vparse_state));
 }
@@ -623,13 +654,13 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
             }
 
             MAKE(sub, vparse_card);
-            sub->type = strdup(state->entry->v.value);
-            LC(sub->type);
-            _free_entry(state->entry);
-            state->entry = NULL;
             /* we must stitch it in first, because state won't hold it */
             *subp = sub;
             subp = &sub->next;
+            DUP(sub->type, strdup(state->entry->v.value));
+            LC(sub->type);
+            _free_entry(state->entry);
+            state->entry = NULL;
             r = _parse_vcard(state, sub, /*only_one*/0, depth + 1);
             if (r) return r;
             if (only_one) return 0;
@@ -755,6 +786,8 @@ const char *vparse_errstr(int err)
         return "End of line while parsing quoted value";
     case PE_NESTING_TOO_DEEP:
         return "Components nested too deep";
+    case PE_NOMEM:
+        return "Out of memory";
     }
     return "Unknown error";
 }

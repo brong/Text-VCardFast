@@ -29,9 +29,10 @@ static HV *_card2perl(struct vparse_card *card, int is_utf8, int barekeys)
     struct vparse_card *sub;
     struct vparse_entry *entry;
     HV *res = newHV();
-    HV *prophash = newHV();
+    HV *prophash = NULL;
 
     if (card->type) {
+        prophash = newHV();
         hv_store(res, "type", 4, str_u(card->type), 0);
         hv_store(res, "properties", 10, newRV_noinc( (SV *) prophash), 0);
     }
@@ -45,7 +46,8 @@ static HV *_card2perl(struct vparse_card *card, int is_utf8, int barekeys)
         }
     }
 
-    for (entry = card->properties; entry; entry = entry->next) {
+    /* properties outside any component have nowhere to go: drop them */
+    for (entry = prophash ? card->properties : NULL; entry; entry = entry->next) {
         HV *item = newHV();
 
         if (entry->group)
@@ -109,28 +111,44 @@ static void _die_error(struct vparse_state *state, int err)
           pos.startline, pos.startchar);
 }
 
-static struct vparse_list *_get_keys(SV **key)
+static void _free_keys(struct vparse_list *list)
 {
-    struct vparse_list *item = NULL;
-    struct vparse_list **valp = &item;
+    struct vparse_list *next;
 
-    if (SvTYPE(SvRV(*key)) == SVt_PVAV) {
+    for (; list; list = next) {
+        next = list->next;
+        free(list->s);
+        free(list);
+    }
+}
+
+/* copies the strings in an array ref option into *out; returns non-zero
+ * if out of memory, with what was copied so far in *out to be freed */
+static int _get_keys(SV **key, struct vparse_list **out)
+{
+    struct vparse_list **valp = out;
+
+    if (SvROK(*key) && SvTYPE(SvRV(*key)) == SVt_PVAV) {
         AV *av = (AV *) SvRV( *key );
         I32 len = 0, avlen = av_len(av) + 1;
         SV **val;
         for (len = 0; len < avlen; len++) {
             val = av_fetch(av, len, 0);
-            if (SvOK(*val) && SvPOK(*val)) {
-                struct vparse_list *item = malloc(sizeof(struct vparse_list));
-                item->s = strdup(SvPV_nolen(*val));
-                item->next = NULL;
+            /* av_fetch gives NULL for a hole in a sparse array */
+            if (val && SvOK(*val) && SvPOK(*val)) {
+                struct vparse_list *item = calloc(1, sizeof(struct vparse_list));
+                if (!item)
+                    return -1;
                 *valp = item;
                 valp = &item->next;
+                item->s = strdup(SvPV_nolen(*val));
+                if (!item->s)
+                    return -1;
             }
         }
     }
 
-    return item;
+    return 0;
 }
 
 MODULE = Text::VCardFast                PACKAGE = Text::VCardFast                
@@ -152,11 +170,18 @@ _vcard2hash(src, conf)
         int r;
         SV **key;
 
+        r = 0;
         if ((key = hv_fetch(conf, "multival", 8, 0)) && SvTRUE(*key))
-            multival = _get_keys(key);
+            r = _get_keys(key, &multival);
 
-        if ((key = hv_fetch(conf, "multiparam", 10, 0)) && SvTRUE(*key))
-            multiparam = _get_keys(key);
+        if (!r && (key = hv_fetch(conf, "multiparam", 10, 0)) && SvTRUE(*key))
+            r = _get_keys(key, &multiparam);
+
+        if (r) {
+            _free_keys(multival);
+            _free_keys(multiparam);
+            croak("error %s", vparse_errstr(PE_NOMEM));
+        }
 
         if ((key = hv_fetch(conf, "is_utf8", 7, 0)) && SvTRUE(*key))
             is_utf8 = 1;
