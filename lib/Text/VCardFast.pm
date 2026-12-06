@@ -617,7 +617,7 @@ Wikipedia:
       pureperl:  1 wallclock secs ( 1.04 usr +  0.00 sys =  1.04 CPU) @ 9615.38/s (n=10000)
     vcardasdata:  8 wallclock secs ( 7.35 usr +  0.00 sys =  7.35 CPU) @ 1360.54/s (n=10000)
 
-(see bench.pl in the source tarball for the code)
+(see benchmark/bench.pl in the source tarball for the code)
 
 =head2 EXPORT
 
@@ -628,7 +628,7 @@ Wikipedia:
 
 =over
 
-=item Text::VCard::vcard2hash($card, %options);
+=item Text::VCardFast::vcard2hash($card, %options);
 
   Options:
 
@@ -637,8 +637,8 @@ Wikipedia:
     in cases where, for example, a disclaimer has been added after
     a calendar event in an email.
 
-  * multival - A list of entry names which will be considered to have
-    multiple values.  Instead of having a 'value' field in the hash,
+  * multival - A list of property names, in lower case, which will be
+    considered to have multiple values.  Instead of having a 'value' field in the hash,
     entries with this key will have a 'values' field containing an
     arrayref of values - even if there is only one value.
     The value is split on semicolon, with escaped semicolons decoded
@@ -646,20 +646,21 @@ Wikipedia:
 
     Default is the empty list.
 
-  * multiparam - As with values - multiparam is a list of entry names
-    which can have multiple values.  To see the difference here you
+  * multiparam - As with values - multiparam is a list of parameter
+    names, in lower case, which can have multiple values: their values
+    are split on commas, quoted or not.  To see the difference here you
     must consider something like this:
 
     EMAIL;TYPE="INTERNET,HOME";TYPE=PREF:example@example.com
 
-    If 'multiparam' includes 'TYPE' then the result will be:
+    If 'multiparam' includes 'type' then the result will be:
     ['INTERNET', 'HOME', 'PREF'], otherwise it will be:
     ['INTERNET,HOME', 'PREF'].
 
     Default is the empty list.
 
   * barekeys - if set, then a bare parameter will be considered to be
-    a parameter name with an undefined value, rather than a being a
+    a parameter name with an undefined value, rather than being a
     value for the parameter type.
 
     Consider:
@@ -697,24 +698,41 @@ Wikipedia:
 
   The input is a scalar containing VFILE text, as per RFC 6350 or the various
   earlier RFCs it replaces.  If the perl unicode flag is set on the scalar,
-  then it will be propagated to the output values.
+  then it will be propagated to the output values (and to the hash keys).
 
-  The output is a hash reference containing a single key 'objects', which is
-  an array of all the cards within the source text.
+  NUL bytes and CR characters are removed from the input before parsing,
+  so a bare CR is never kept in a value.  Input with no LF followed by a
+  non-space character is first read as CR-separated lines.
 
-  Each object can have the following keys:
+  The output is a hash reference.  If the source text holds any components
+  it has a single key 'objects', an array of all the top-level cards;
+  otherwise it is empty.  Properties outside any component are dropped.
+
+  Each object has the following keys:
   * type - the text after BEGIN: and END: of the card (lower cased)
-  * properties - a hash from name to array of instances within the card.
-  * objects - an array of sub cards within the card.
+  * properties - a hash from name to array of instances within the card;
+    always there, if empty.
+  * objects - an array of sub cards within the card; only there if the
+    card has any.
 
   Properties are a hash with the following keys:
-  * group - optional - if the propery name as 'foo.bar', this will be foo.
+  * group - optional - if the property name was 'foo.bar', this will be
+    foo (lower cased).
   * name - a copy of the hash key that pointed to this property, so that
     this hash can be used without keeping the key around too
   * params - a hash of the parameters on the entry.  This is everything from
     the ; to the :
-  * value - either a scalar (if not a multival field) or an array of values.
-    This is everything after the :
+  * value - the decoded value, everything after the ':'.  For a multival
+    field there is instead a 'values' key, holding an array of the
+    ;-separated parts.
+
+  On malformed input vcard2hash dies, so call it in an eval.
+  vcard2hash_c dies with "error <reason> at line N char M: <context>",
+  vcard2hash_pp with "<reason>: <line>"; the reasons are the same.
+
+  vcard2hash is vcard2hash_c.  vcard2hash_pp takes the same options and
+  reads the same grammar, giving the same result (t/Consistency.t checks
+  this), but is several times slower.
 
   Decoding is done where possible, including RFC 6868 handling of ^.
 
@@ -726,7 +744,7 @@ Wikipedia:
   RFC says they are case insignificant - due to the increased complexity of
   tracking which version what parameters are in effect.
 
-=item Text::VCard::hash2vcard($hash, $eol)
+=item Text::VCardFast::hash2vcard($hash, $eol)
 
   The inverse operation (as much as possible!)
 
@@ -737,6 +755,20 @@ Wikipedia:
   In the inverse of the above case, where names are case insignificant, they
   are generated in UPPERCASE in the card, for maximum compatibility with
   other implementations.
+
+  The output reads back as what was given, whatever the values hold.
+  hash2vcard croaks if a property name or group contains CR, LF, ':', ';'
+  or '.', if a parameter name contains CR, LF, '=', ';' or ':', or if the
+  name that starts a line begins with a space or tab: written out, such a
+  name would end early and inject what follows it.  Other control
+  characters (and DEL) are dropped from names and values; TAB is kept,
+  and LF in a value is written as \n.  A parameter value of undef is
+  written as a bare parameter (;HOME), as barekeys reads it.
+
+  Lines are folded to at most 75 octets (of UTF-8), the leading space of
+  a continuation included: after every escaped newline, otherwise at a
+  space past 60 octets if there is one, never inside an escape or a
+  UTF-8 character.
 
 =back
 
