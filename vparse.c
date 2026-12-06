@@ -51,29 +51,6 @@ static int buf_putc(struct buf *buf, char c)
     return 0;
 }
 
-/* NULL if out of memory */
-static char *buf_dup_cstring(struct buf *buf)
-{
-    char *ret = malloc(buf->len + 1);
-    if (!ret)
-        return NULL;
-    /* buf->s is NULL until the first character */
-    if (buf->len)
-        memcpy(ret, buf->s, buf->len);
-    ret[buf->len] = '\0';
-    /* more space efficient than returning overlength buffers, and
-     * you would just wind up mallocing another buffer anyway */
-    buf->len = 0;
-    return ret;
-}
-
-static char *buf_dup_lcstring(struct buf *buf)
-{
-    char *ret = buf_dup_cstring(buf);
-    if (ret)
-        LC(ret);
-    return ret;
-}
 
 static void buf_free(struct buf *buf)
 {
@@ -82,15 +59,148 @@ static void buf_free(struct buf *buf)
     buf->len = buf->alloc = 0;
 }
 
+/* ARENA: everything the parser makes (nodes and strings) comes from a few
+ * large chunks, all freed together by vparse_free: one malloc per chunk
+ * instead of several per property, and no tree walk to free them */
+
+struct vparse_chunk {
+    struct vparse_chunk *next;
+    size_t size;
+    size_t used;
+    /* the data follows, aligned for any of the structs */
+};
+
+#define ARENA_ALIGN 16
+#define CHUNK_HEADER ((sizeof(struct vparse_chunk) + ARENA_ALIGN - 1) & ~(size_t)(ARENA_ALIGN - 1))
+#define ARENA_MIN 4096
+#define ARENA_MAX (1024 * 1024)
+
+/* NULL if out of memory */
+static void *_arena_alloc(struct vparse_state *state, size_t n, size_t align)
+{
+    struct vparse_chunk *chunk = state->arena;
+    size_t at;
+
+    if (chunk) {
+        at = (chunk->used + align - 1) & ~(align - 1);
+        if (at <= chunk->size && n <= chunk->size - at) {
+            chunk->used = at + n;
+            return (char *)chunk + CHUNK_HEADER + at;
+        }
+    }
+
+    {
+        /* each chunk twice the last, up to ARENA_MAX; an allocation too
+         * big for that gets a chunk of its own */
+        size_t size = chunk ? chunk->size * 2 : ARENA_MIN;
+        if (size > ARENA_MAX)
+            size = ARENA_MAX;
+        if (size < n)
+            size = n;
+        if (size > SIZE_MAX - CHUNK_HEADER)
+            return NULL;
+        chunk = malloc(CHUNK_HEADER + size);
+        if (!chunk)
+            return NULL;
+        chunk->size = size;
+        chunk->used = n;
+        if (state->arena && size == n && state->arena->size - state->arena->used >= ARENA_MIN) {
+            /* a big one-off: keep filling the current chunk after it */
+            chunk->next = state->arena->next;
+            state->arena->next = chunk;
+        }
+        else {
+            chunk->next = state->arena;
+            state->arena = chunk;
+        }
+        return (char *)chunk + CHUNK_HEADER;
+    }
+}
+
+static void *_arena_zalloc(struct vparse_state *state, size_t n)
+{
+    void *p = _arena_alloc(state, n, sizeof(void *));
+    if (p)
+        memset(p, 0, n);
+    return p;
+}
+
+static char *_arena_strndup(struct vparse_state *state, const char *s, size_t n)
+{
+    char *ret = _arena_alloc(state, n + 1, 1);
+    if (!ret)
+        return NULL;
+    if (n)
+        memcpy(ret, s, n);
+    ret[n] = '\0';
+    return ret;
+}
+
+static void _arena_free(struct vparse_state *state)
+{
+    struct vparse_chunk *chunk, *next;
+
+    for (chunk = state->arena; chunk; chunk = next) {
+        next = chunk->next;
+        free(chunk);
+    }
+    state->arena = NULL;
+}
+
 
 #define NOTESTART() state->itemstart = state->p
 /* each of these returns PE_NOMEM from the calling function if an
  * allocation fails; whatever was made so far is held by the state or
  * the tree, and freed with it */
-#define MAKE(X, Y) do { if (!((X) = calloc(1, sizeof(struct Y)))) return PE_NOMEM; } while (0)
+#define MAKE(X, Y) do { if (!((X) = _arena_zalloc(state, sizeof(struct Y)))) return PE_NOMEM; } while (0)
 #define PUTC(C) do { if (buf_putc(&state->buf, (C))) return PE_NOMEM; } while (0)
 #define DUP(X, E) do { if (!((X) = (E))) return PE_NOMEM; } while (0)
 #define INC(I) state->p += I
+
+/* RUNS: in each kind of token most characters need no more than copying.
+ * These tables mark, for each, the characters its switch handles (and the
+ * NUL that ends the input): everything up to the next of those is copied
+ * in one go */
+#define STOPS_COMMON ['\0'] = 1, ['\r'] = 1, ['\n'] = 1
+static const unsigned char stop_value[256] = { STOPS_COMMON, ['\\'] = 1 };
+static const unsigned char stop_multivalue[256] = { STOPS_COMMON, ['\\'] = 1, [';'] = 1 };
+static const unsigned char stop_paramvalue[256] = { STOPS_COMMON, ['\\'] = 1, ['^'] = 1,
+    ['"'] = 1, [':'] = 1, [';'] = 1, [','] = 1 };
+static const unsigned char stop_quoted[256] = { STOPS_COMMON, ['\\'] = 1, ['^'] = 1,
+    ['"'] = 1, [','] = 1 };
+static const unsigned char stop_paramkey[256] = { STOPS_COMMON, ['='] = 1, [';'] = 1, [':'] = 1 };
+static const unsigned char stop_name[256] = { STOPS_COMMON, [':'] = 1, [';'] = 1, ['.'] = 1 };
+
+/* copy the character at state->p, and every one after it up to the next
+ * in stop, to the buffer; non-zero if out of memory */
+static int _put_run(struct vparse_state *state, const unsigned char *stop)
+{
+    const char *q = state->p + 1;
+    size_t n;
+
+    while (!stop[(unsigned char)*q])
+        q++;
+    n = q - state->p;
+    if (state->buf.alloc < state->buf.len + n && _buf_ensure(&state->buf, n))
+        return -1;
+    memcpy(state->buf.s + state->buf.len, state->p, n);
+    state->buf.len += n;
+    state->p = q;
+    return 0;
+}
+#define PUTRUN(STOP) do { if (_put_run(state, (STOP))) return PE_NOMEM; } while (0)
+
+/* the buffer as a string in the arena (NULL if out of memory), leaving
+ * the buffer empty for the next one */
+static char *_buf_take(struct vparse_state *state, int lower)
+{
+    char *ret = _arena_strndup(state, state->buf.s, state->buf.len);
+    state->taken = state->buf.len;
+    if (ret && lower)
+        LC(ret);
+    state->buf.len = 0;
+    return ret;
+}
 
 /* just leaves it on the buffer */
 static int _parse_param_quoted(struct vparse_state *state, int multiparam)
@@ -174,8 +284,7 @@ static int _parse_param_quoted(struct vparse_state *state, int multiparam)
             /* or fall through, comma isn't special */
 
         default:
-            PUTC(*state->p);
-            INC(1);
+            PUTRUN(stop_quoted);
             break;
         }
     }
@@ -190,7 +299,7 @@ static int _parse_param_key(struct vparse_state *state, int *haseq)
     while (*state->p) {
         switch (*state->p) {
         case '=':
-            DUP(state->param->name, buf_dup_lcstring(&state->buf));
+            DUP(state->param->name, _buf_take(state, 1));
             *haseq = 1;
             INC(1);
             return 0;
@@ -198,11 +307,12 @@ static int _parse_param_key(struct vparse_state *state, int *haseq)
         case ';': /* vcard 2.1 parameter with no value */
         case ':':
             if (state->barekeys) {
-                DUP(state->param->name, buf_dup_lcstring(&state->buf));
+                DUP(state->param->name, _buf_take(state, 1));
             }
             else {
-                DUP(state->param->name, strdup("type"));
-                DUP(state->param->value, buf_dup_cstring(&state->buf));
+                DUP(state->param->name, _arena_strndup(state, "type", 4));
+                DUP(state->param->value, _buf_take(state, 0));
+                state->param->valuelen = state->taken;
             }
             /* no INC - we need to see this char up a layer */
             return 0;
@@ -218,8 +328,7 @@ static int _parse_param_key(struct vparse_state *state, int *haseq)
 
         /* XXX - check exact legal set? */
         default:
-            PUTC(*state->p);
-            INC(1);
+            PUTRUN(stop_paramkey);
             break;
         }
     }
@@ -235,13 +344,11 @@ static int _next_multiparam(struct vparse_state *state,
     struct vparse_param *next;
 
     if (haseq)
-        DUP(state->param->value, buf_dup_cstring(&state->buf));
+        DUP(state->param->value, _buf_take(state, 0));
+        state->param->valuelen = state->taken;
     MAKE(next, vparse_param);
-    next->name = strdup(state->param->name);
-    if (!next->name) {
-        free(next);
-        return PE_NOMEM;
-    }
+    /* names are never written to once made, so they can share */
+    next->name = state->param->name;
     **paramp = state->param;
     *paramp = &state->param->next;
     state->param = next;
@@ -343,7 +450,8 @@ repeat:
         case ':':
             /* done - all parameters parsed */
             if (haseq)
-                DUP(state->param->value, buf_dup_cstring(&state->buf));
+                DUP(state->param->value, _buf_take(state, 0));
+                state->param->valuelen = state->taken;
             *paramp = state->param;
             state->param = NULL;
             INC(1);
@@ -352,7 +460,8 @@ repeat:
         case ';':
             /* another parameter to parse */
             if (haseq)
-                DUP(state->param->value, buf_dup_cstring(&state->buf));
+                DUP(state->param->value, _buf_take(state, 0));
+                state->param->valuelen = state->taken;
             *paramp = state->param;
             paramp = &state->param->next;
             INC(1);
@@ -377,8 +486,7 @@ repeat:
             /* or fall through, comma isn't special */
 
         default:
-            PUTC(*state->p);
-            INC(1);
+            PUTRUN(stop_paramvalue);
             break;
         }
     }
@@ -393,19 +501,19 @@ static int _parse_entry_key(struct vparse_state *state)
     while (*state->p) {
         switch (*state->p) {
         case ':':
-            DUP(state->entry->name, buf_dup_lcstring(&state->buf));
+            DUP(state->entry->name, _buf_take(state, 1));
             INC(1);
             return 0;
 
         case ';':
-            DUP(state->entry->name, buf_dup_lcstring(&state->buf));
+            DUP(state->entry->name, _buf_take(state, 1));
             INC(1);
             return _parse_entry_params(state);
 
         case '.':
             if (state->entry->group)
                 return PE_ENTRY_MULTIGROUP;
-            DUP(state->entry->group, buf_dup_lcstring(&state->buf));
+            DUP(state->entry->group, _buf_take(state, 1));
             INC(1);
             break;
 
@@ -424,8 +532,7 @@ static int _parse_entry_key(struct vparse_state *state)
             break;
 
         default:
-            PUTC(*state->p);
-            INC(1);
+            PUTRUN(stop_name);
             break;
         }
     }
@@ -469,7 +576,8 @@ repeat:
             break;
 
         case ';':
-            DUP(state->value->s, buf_dup_cstring(&state->buf));
+            DUP(state->value->s, _buf_take(state, 0));
+            state->value->len = state->taken;
             *valp = state->value;
             valp = &state->value->next;
             INC(1);
@@ -488,8 +596,7 @@ repeat:
             goto out;
 
         default:
-            PUTC(*state->p);
-            INC(1);
+            PUTRUN(stop_multivalue);
             break;
         }
     }
@@ -497,7 +604,8 @@ repeat:
 out:
     /* reaching the end of the file isn't a failure here,
      * it's just another type of end-of-value */
-    DUP(state->value->s, buf_dup_cstring(&state->buf));
+    DUP(state->value->s, _buf_take(state, 0));
+    state->value->len = state->taken;
     *valp = state->value;
     state->value = NULL;
     return 0;
@@ -551,8 +659,7 @@ static int _parse_entry_value(struct vparse_state *state)
             goto out;
 
         default:
-            PUTC(*state->p);
-            INC(1);
+            PUTRUN(stop_value);
             break;
         }
     }
@@ -560,7 +667,8 @@ static int _parse_entry_value(struct vparse_state *state)
 out:
     /* reaching the end of the file isn't a failure here,
      * it's just another type of end-of-value */
-    DUP(state->entry->v.value, buf_dup_cstring(&state->buf));
+    DUP(state->entry->v.value, _buf_take(state, 0));
+    state->entry->valuelen = state->taken;
     return 0;
 }
 
@@ -577,55 +685,11 @@ static void _free_list(struct vparse_list *list)
     }
 }
 
-static void _free_param(struct vparse_param *param)
-{
-    struct vparse_param *paramnext;
-
-    for (; param; param = paramnext) {
-        paramnext = param->next;
-        free(param->name);
-        free(param->value);
-        free(param);
-    }
-}
-
-static void _free_entry(struct vparse_entry *entry)
-{
-    struct vparse_entry *entrynext;
-
-    for (; entry; entry = entrynext) {
-        entrynext = entry->next;
-        free(entry->name);
-        free(entry->group);
-        if (entry->multivalue)
-            _free_list(entry->v.values);
-        else
-            free(entry->v.value);
-        _free_param(entry->params);
-        free(entry);
-    }
-}
-
-static void _free_card(struct vparse_card *card)
-{
-    struct vparse_card *cardnext;
-
-    for (; card; card = cardnext) {
-        cardnext = card->next;
-        free(card->type);
-        _free_entry(card->properties);
-        _free_card(card->objects);
-        free(card);
-    }
-}
-
 static void _free_state(struct vparse_state *state)
 {
     buf_free(&state->buf);
-    _free_card(state->card);
-    _free_list(state->value);
-    _free_entry(state->entry);
-    _free_param(state->param);
+    /* the tree, and anything half made, are all in the arena */
+    _arena_free(state);
     _free_list(state->multival);
     _free_list(state->multiparam);
 
@@ -691,9 +755,10 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
             /* we must stitch it in first, because state won't hold it */
             *subp = sub;
             subp = &sub->next;
-            DUP(sub->type, strdup(state->entry->v.value));
+            /* the BEGIN entry is dropped, but its value lives on in the
+             * arena as the type */
+            sub->type = state->entry->v.value;
             LC(sub->type);
-            _free_entry(state->entry);
             state->entry = NULL;
             r = _parse_vcard(state, sub, /*only_one*/0, depth + 1);
             if (r) return r;
@@ -723,7 +788,6 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
                 return PE_MISMATCHED_CARD;
             }
 
-            _free_entry(state->entry);
             state->entry = NULL;
 
             return 0;

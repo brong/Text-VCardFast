@@ -43,11 +43,15 @@ PE_NUMERR /* last */
 
 struct vparse_list {
     char *s;
+    size_t len; /* of s, in the parsed tree */
     struct vparse_list *next;
 };
 
+struct vparse_chunk;
+
 struct vparse_state {
     struct buf buf;
+    struct vparse_chunk *arena; /* where the tree is allocated */
     const char *base;
     const char *itemstart;
     const char *p;
@@ -55,6 +59,7 @@ struct vparse_state {
     struct vparse_list *multiparam;
     int barekeys;
     int max_depth; /* deepest BEGIN nesting allowed; 0 means the default */
+    size_t taken; /* the length of the last string taken from buf */
 
     /* current items */
     struct vparse_card *card;
@@ -66,6 +71,7 @@ struct vparse_state {
 struct vparse_param {
     char *name;
     char *value;
+    size_t valuelen;
     struct vparse_param *next;
 };
 
@@ -77,6 +83,7 @@ struct vparse_entry {
 	char *value;
 	struct vparse_list *values;
     } v;
+    size_t valuelen; /* of v.value */
     struct vparse_param *params;
     struct vparse_entry *next;
 };

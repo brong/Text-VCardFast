@@ -31,7 +31,7 @@ our @EXPORT = qw(
 	hash2vcard
 );
 
-our $VERSION = '0.13';
+our $VERSION = '0.14';
 
 require XSLoader;
 XSLoader::load('Text::VCardFast', $VERSION);
@@ -67,16 +67,27 @@ sub _max_depth {
 }
 
 sub vcard2hash_c {
-    my $vcard = shift;
-    my %params = @_;
-    $params{max_depth} = _max_depth($params{max_depth});
-    if (utf8::is_utf8($vcard)) {
-        utf8::encode($vcard);
+    # the input by reference: it is only copied where something has to
+    # change in it (which _vcard2hash does for CRs, in C)
+    my $vcard = \$_[0];
+    my %params = @_[1 .. $#_];
+    # (the usual case, without the call: as _max_depth works it out)
+    $params{max_depth} = !defined $params{max_depth} && $MAX_DEPTH eq '64'
+      ? 64 : _max_depth($params{max_depth});
+    if (utf8::is_utf8($$vcard)) {
+        my $copy = $$vcard;
+        utf8::encode($copy);
+        $vcard = \$copy;
         $params{is_utf8} = 1;
     }
-    $vcard = _prepare($vcard);
-    my $hash = Text::VCardFast::_vcard2hash($vcard, \%params);
-    return $hash;
+    # as _prepare does, but leaving the CRs to _vcard2hash
+    if (index($$vcard, "\0") >= 0) {
+        (my $copy = $$vcard) =~ tr/\0//d;
+        $vcard = \$copy;
+    }
+    # (always set: it is not an option for the caller)
+    $params{cr_is_eol} = $$vcard =~ m/\n\S/ ? 0 : 1;
+    return Text::VCardFast::_vcard2hash($$vcard, \%params);
 }
 
 # pureperl version
@@ -98,7 +109,9 @@ my @ParamOutputOrder = qw(type pref);
 my %ParamOutputOrder = map { $_ => $Pos++ } @ParamOutputOrder;
 
 # The C parser reads a C string, so a NUL would silently end the input
-# there: drop NULs instead (some feeds have them).  Both parsers do this.
+# there: drop NULs instead (some feeds have them).  Both parsers read the
+# input as this leaves it: vcard2hash_c does the same steps itself, with
+# the CRs left to _vcard2hash, in C.
 sub _prepare {
   my ($vcard) = @_;
   # (each tr only where it has something to drop: tr copies the input)
