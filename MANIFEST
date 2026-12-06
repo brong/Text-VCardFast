@@ -17,6 +17,7 @@ t/Input.t
 t/Errors.t
 t/Cases.t
 t/Create.t
+t/Write.t
 t/Trailing.t
 t/cases/wp-v3.vcf
 t/cases/trailingslash.vcf

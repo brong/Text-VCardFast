@@ -3,6 +3,7 @@ package Text::VCardFast;
 use strict;
 use warnings;
 
+use Carp qw(croak);
 use Scalar::Util qw(looks_like_number);
 use Encode qw(decode_utf8 encode_utf8);
 use MIME::Base64 qw(decode_base64 encode_base64);
@@ -84,6 +85,11 @@ sub vcard2hash_c {
 
 my %RFC6868Map = ("n" => "\n", "^" => "^", "'" => "\"");
 my %RFC6868RevMap = reverse %RFC6868Map;
+
+# The characters that end a property name or group, and a parameter name,
+# when the line is read back.
+my $NameEnds = qr/[\r\n:;.]/;
+my $ParamEnds = qr/[\r\n=;:]/;
 
 my $Pos = 1;
 my @PropOutputOrder = qw(version fn n nickname lang gender org title role bday anniversary email tel adr url impp);
@@ -350,7 +356,7 @@ sub hash2vcardlines_pp {
     my $Groups = $Card->{groups} || do {
       my %Groups;
       for (map { @$_ } values %$Props) {
-	push @{$Groups{$_->{group}}}, $_ if $_->{group};
+	push @{$Groups{$_->{group}}}, $_ if _has_group($_);
       }
       \%Groups;
     };
@@ -365,13 +371,14 @@ sub hash2vcardlines_pp {
         push @OutputProps, $PropVal;
 
         # If it has a group, output all values in that group together
-        if (my $Group = $PropVal->{group}) {
-          push @OutputProps, grep { !$DoneProps{"$_"}++ } @{$Groups->{$Group}};
+        if (_has_group($PropVal)) {
+          push @OutputProps, grep { !$DoneProps{"$_"}++ } @{$Groups->{$PropVal->{group}}};
         }
       }
     }
 
-    my $Type = uc $Card->{type};
+    # the type is a value, written like one
+    my $Type = uc _write_value($Card->{type});
     push @Lines, ("BEGIN:" . $Type);
 
     for (@OutputProps) {
@@ -388,18 +395,30 @@ sub hash2vcardlines_pp {
       my $Group = $_->{group};
 
       # rfc6350 3.3 - it is RECOMMENDED that property and parameter names be upper-case on output.
-      my $Line = ($Group ? (uc $Group . ".") : "") . uc $LName;
+      my $Line = _has_group($_)
+        ? _write_name('group', $Group, $NameEnds, 1) . "." . _write_name('property name', $LName, $NameEnds)
+        : _write_name('property name', $LName, $NameEnds, 1);
 
       while (my ($Param, $ParamVals) = each %{$_->{params} // {}}) {
-        if (!defined $ParamVals) {
-          $Line .= ";" . uc($Param);
-        }
+        my $PName = _write_name('parameter name', $Param, $ParamEnds);
         for (ref($ParamVals) ? @$ParamVals : $ParamVals) {
-          my $PV = $_ // next; # Modify copy
+          # a bare parameter (barekeys reads EMAIL;HOME as home => [undef])
+          if (!defined) {
+            $Line .= ";" . $PName;
+            next;
+          }
+          my $PV = $_; # Modify copy
+          # no control characters but TAB and LF (escaped below): other
+          # parsers end a line at a bare CR, VT, FF...
+          $PV =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
+          # both parsers read a backslash in a parameter value as an
+          # escape, so a bare one would eat the next character (a closing
+          # quote, say, moving where the value starts)
+          $PV =~ s/\\/\\\\/g;
           $PV =~ s/\n/\\N/g if $Param eq 'label';
           $PV =~ s/([\n^"])/'^' . $RFC6868RevMap{$1}/ge;
           $PV = '"' . $PV . '"' if $PV =~ /\W/;
-          $Line .= ";" . uc($Param) . "=" . $PV;
+          $Line .= ";" . $PName . "=" . $PV;
         }
       }
       $Line .= ":";
@@ -430,6 +449,10 @@ sub hash2vcardlines_pp {
 
         $Value = join ";", @Values;
 
+        # no control characters but TAB (LF is escaped above): other
+        # parsers end a line at a bare CR, VT, FF...
+        $Value =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
+
         # Stripped v4 proto prefix, add it back
         if (my $ProtoStrip = $_->{proto_strip}) {
           $Value = $ProtoStrip . $Value;
@@ -454,19 +477,104 @@ sub hash2vcardlines_pp {
   return @Lines;
 }
 
-sub foldline {
-  local $_ = shift;
+sub _has_group { defined $_[0]{group} && length $_[0]{group} }
 
-  # Fold at every \n, regardless of position
-  # Try folding on at whitespace boundaries after 60 chars first
-  # Otherwise fold to 75 chars, but don't split utf-8 unicode char or end with a \
+# A name (of a property, group or parameter) must read back as itself.
+# Holding a character that ends it, it would inject a parameter, a value
+# or a whole property: that is refused.  Nothing the parser reads holds
+# one, so this only refuses names from elsewhere.  Other control
+# characters are dropped, as in values.
+sub _write_name {
+  my ($What, $Name, $Ends, $First) = @_;
+  croak "hash2vcard: $What " . _show($Name) . " can't be written: it holds a character that ends it"
+    if $Name =~ $Ends;
+  # the first thing on a line can't start with whitespace, or the line
+  # would read as folded into the one before
+  croak "hash2vcard: $What " . _show($Name) . " can't be written: it starts with whitespace"
+    if $First and $Name =~ /^[ \t]/;
+  (my $N = $Name) =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
+  return uc $N;
+}
+
+sub _show { (my $s = shift) =~ s/([^\x20-\x7e])/sprintf '\\x{%x}', ord $1/ge; return "'$s'" }
+
+# a value as written: escaped, with no control characters but TAB
+sub _write_value {
+  my $V = shift // '';
+  $V =~ s/([\,\;\\])/\\$1/g;
+  $V =~ s/\n/\\n/g;
+  $V =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
+  return $V;
+}
+
+# Fold a line (RFC 6350 3.2): no line over 75 octets, the leading space
+# of a continuation line included.  Folds after every escaped newline;
+# otherwise at a space past 60 octets if there is one, else as late as
+# fits.  Never inside an escape (no line ends with a lone backslash, which
+# some parsers mishandle) and never inside a UTF-8 character.  A character
+# string is folded as its UTF-8 encoding, and each piece decoded back.
+sub foldline {
+  my $Line = shift;
+  my $Chars = utf8::is_utf8($Line);
+  utf8::encode($Line) if $Chars;
+
   my @Out;
-  while (/\G(.{0,75}?\\n)/gc || /\G(.{60,75})(?<=[^\n\t ])(?=[\n\t ])/gc || /\G(.{0,74}[^\\])(?![\x80-\xbf])/gc) {
-    push @Out, (@Out ? " " . $1 : $1);
-  }
-  push @Out, " " . substr($_, pos($_)) if pos $_ != length $_;
+  my $Pos = 0;
+  do {
+    my $Len = _foldpoint(\$Line, $Pos, @Out ? 74 : 75);
+    my $Piece = substr($Line, $Pos, $Len);
+    $Pos += $Len;
+    utf8::decode($Piece) if $Chars;
+    push @Out, (@Out ? " " : "") . $Piece;
+  } while ($Pos < length $Line);
 
   return @Out;
+}
+
+# How many octets of $$Ref from $Pos on go on the next line, at most
+# $Max.  Always at least one escape or octet, so folding always gets on.
+sub _foldpoint {
+  my ($Ref, $Pos, $Max) = @_;
+  my $Left = length($$Ref) - $Pos;
+
+  my $Window = substr($$Ref, $Pos, $Max + 1);
+
+  # no escape in reach, so no escape to split: as much as fits, or a
+  # space past 60, backing off at most three octets so as not to split a
+  # UTF-8 character
+  if ($Window !~ /\\/) {
+    return $Left if $Left <= $Max;
+    return length $1 if $Window =~ /^(.{60,$Max})(?<![ \t])(?=[ \t])/s;
+    my $End = $Max;
+    $End-- while $Max - $End < 3 and substr($Window, $End, 1) =~ /[\x80-\xbf]/;
+    return substr($Window, $End, 1) =~ /[\x80-\xbf]/ ? $Max : $End;
+  }
+
+  # An escape in reach: the window is read as escapes (\ and the next
+  # octet) and single octets, from its start, which is never inside an
+  # escape.  After the first escaped newline that fits:
+  my $Fit = substr($Window, 0, $Max);
+  return length $1 if $Fit =~ /^((?:[^\\]|\\.)*?\\[nN])/s;
+  return $Left if $Left <= $Max;
+
+  # else at the last space past 60 octets (after something that isn't one)
+  return length $1
+    if $Window =~ /^((?:[^\\]|\\.)*)(?<![ \t])(?=[ \t])/s and length $1 >= 60;
+
+  # else as late as fits without splitting an escape (a lone backslash at
+  # the end of what fits is left for the next line), stepping back off a
+  # UTF-8 character's continuation octets
+  $Fit =~ /^((?:[^\\]|\\.)*)/s;
+  my $Any = length $1;
+  my $End = $Any;
+  for (1 .. 3) {
+    last if substr($$Ref, $Pos + $End, 1) !~ /[\x80-\xbf]/;
+    $End--;
+    # off the second half of an escape too
+    $End-- if substr($Fit, 0, $End) =~ /(?<!\\)(\\+)\z/ and length($1) % 2;
+    last if $End <= 0;
+  }
+  return $End > 0 && substr($$Ref, $Pos + $End, 1) !~ /[\x80-\xbf]/ ? $End : $Any;
 }
 
 # }}}
