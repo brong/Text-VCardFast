@@ -3,6 +3,7 @@ package Text::VCardFast;
 use strict;
 use warnings;
 
+use Scalar::Util qw(looks_like_number);
 use Encode qw(decode_utf8 encode_utf8);
 use MIME::Base64 qw(decode_base64 encode_base64);
 
@@ -50,18 +51,29 @@ our $MAX_DEPTH = 64;
 # past it, deep enough input could overflow the C stack again.
 our $HARD_MAX_DEPTH = 1000;
 
+# The depth both parsers use for a max_depth option: 0, negative or not a
+# number means $MAX_DEPTH (itself 64 if it is no better), a fraction is
+# truncated, and past $HARD_MAX_DEPTH is clamped to it.  Worked out here,
+# once, so the C parser never sees a value an int can't hold.
+sub _max_depth {
+  my ($Depth) = @_;
+  # the usual case, quickly: no option, and the default left alone
+  return $MAX_DEPTH if !defined $Depth and $MAX_DEPTH eq '64';
+  for my $D ($Depth, $MAX_DEPTH, 64) {
+    next unless defined $D and looks_like_number($D) and int($D) > 0;
+    return int($D) > $HARD_MAX_DEPTH ? $HARD_MAX_DEPTH : int($D);
+  }
+}
+
 sub vcard2hash_c {
     my $vcard = shift;
     my %params = @_;
-    $params{max_depth} //= $MAX_DEPTH;
+    $params{max_depth} = _max_depth($params{max_depth});
     if (utf8::is_utf8($vcard)) {
         utf8::encode($vcard);
         $params{is_utf8} = 1;
     }
-    unless ($vcard =~ m/\n\S/) {
-        # cruddy card with \r as line separator?
-        $vcard =~ tr/\r/\n/;
-    }
+    $vcard = _prepare($vcard);
     my $hash = Text::VCardFast::_vcard2hash($vcard, \%params);
     return $hash;
 }
@@ -72,7 +84,6 @@ sub vcard2hash_c {
 
 my %RFC6868Map = ("n" => "\n", "^" => "^", "'" => "\"");
 my %RFC6868RevMap = reverse %RFC6868Map;
-my %UnescapeMap = ("n" => "\n", "N" => "\n");
 
 my $Pos = 1;
 my @PropOutputOrder = qw(version fn n nickname lang gender org title role bday anniversary email tel adr url impp);
@@ -80,150 +91,238 @@ my %PropOutputOrder = map { $_ => $Pos++ } @PropOutputOrder;
 my @ParamOutputOrder = qw(type pref);
 my %ParamOutputOrder = map { $_ => $Pos++ } @ParamOutputOrder;
 
-sub vcard2hash_pp {
-  my $vcard = shift;
+# The C parser reads a C string, so a NUL would silently end the input
+# there: drop NULs instead (some feeds have them).  Both parsers do this.
+sub _prepare {
+  my ($vcard) = @_;
+  # (each tr only where it has something to drop: tr copies the input)
+  $vcard =~ tr/\0//d if index($vcard, "\0") >= 0;
   unless ($vcard =~ m/\n\S/) {
     # cruddy card with \r as line separator?
     $vcard =~ tr/\r/\n/;
   }
-  my %params = @_;
-  return vcardlines2hash_pp(\%params, (split /\r?\n/, $vcard));
+  # Then a CR means nothing: vparse.c skips it nearly everywhere, but not
+  # between a newline and the space or tab that makes it a fold ("\n\r "
+  # is not a fold to it), so take it out up front.
+  $vcard =~ tr/\r//d if index($vcard, "\r") >= 0;
+  return $vcard;
 }
 
+sub vcard2hash_pp {
+  my $vcard = _prepare(shift);
+  my %params = @_;
+  return _pp_parse(\%params, $vcard);
+}
+
+# ASCII-only lowercasing, as vparse.c's LC
+sub _lc { (my $s = shift) =~ tr/A-Z/a-z/; return $s }
+
+# This reads the same grammar as vparse.c, step for step, and has to stay
+# in line with it: t/Consistency.t compares the two.
 sub vcardlines2hash_pp {
   my $args = shift;
-  local $_;
+  return _pp_parse($args, join "\n", @_);
+}
 
-  my %MultiFieldMap;
-  my %MultiParamMap;
-  if ($args->{multival}) {
-    %MultiFieldMap = map { $_ => 1 } @{$args->{multival}};
-  }
-  if ($args->{multiparam}) {
-    %MultiParamMap = map { $_ => 1 } @{$args->{multiparam}};
-  }
+sub _pp_parse {
+  my ($args, $text) = @_;
 
-  # rfc2425, rfc2426, rfc6350, rfc6868
+  # CRs are dropped (vcard2hash_pp has already done so; this is for
+  # direct callers of vcardlines2hash_pp), and a folded line (a newline
+  # then a space or tab) is joined wherever one comes, as in vparse.c.
+  # After that, each line holds one property, after any leading
+  # whitespace.
+  $text =~ tr/\r//d if index($text, "\r") >= 0;
+  $text =~ s/\n[ \t]//g;
 
-  my $MaxDepth = $args->{max_depth} || $MAX_DEPTH;
-  $MaxDepth = $HARD_MAX_DEPTH if $MaxDepth > $HARD_MAX_DEPTH;
+  my %MultiField = map { $_ => 1 } @{$args->{multival} || []};
+  my %MultiParam = map { $_ => 1 } @{$args->{multiparam} || []};
+  my $MaxDepth = _max_depth($args->{max_depth});
+
+  my $Top = {};
   my @Path;
-  my $Current;
-  while ($_ = shift @_) {
-    # Strip EOL
-    s/\r?\n$//;
+  my $Current = $Top;
+  while ($text =~ /^[ \t]*+([^\n]+)/mg) {
+    my $line = $1;
 
-    # 5.8.1 - Unfold lines if next line starts with space or tab
-    if (@_ && $_[0] =~ s/^[ \t]//) {
-      $_ .= shift @_;
-      redo;
+    # a plain BEGIN or END line (nothing to unescape, no group or
+    # parameters) needs nothing more than its type
+    my ($Prop, $Name);
+    if ($line =~ /^(begin|end):([^\\;]*)$/i and not $MultiField{begin} || $MultiField{end}) {
+      $Name = _lc($1);
+      $Prop = { name => $Name, value => $2 };
+    }
+    else {
+      $Prop = _pp_property($line, $args, \%MultiField, \%MultiParam);
+      $Name = $Prop->{name};
     }
 
-    # Ignore empty lines
-    next if /^\s*$/;
-
-    if (/^BEGIN:(.*)/i) {
-      die "Components nested too deep (more than $MaxDepth)\n"
-        if @Path >= $MaxDepth;
-      push @Path, $Current;
-      $Current = { type => lc $1 };
-      push @{ $Path[-1]{objects} }, $Current;
+    if ($Name eq 'begin' or $Name eq 'end') {
+      die "Params on BEGIN field: $line\n" if $Prop->{params} or $Prop->{values};
+      die "Group on BEGIN or END field: $line\n" if exists $Prop->{group};
+      if ($Name eq 'begin') {
+        die "Components nested too deep (more than $MaxDepth)\n"
+          if @Path >= $MaxDepth;
+        my $Card = { type => _lc($Prop->{value}), properties => {} };
+        push @{$Current->{objects}}, $Card;
+        push @Path, $Current;
+        $Current = $Card;
+      }
+      else {
+        die "Closed a different card name than opened: $line\n"
+          unless @Path and _lc($Prop->{value}) eq $Current->{type};
+        $Current = pop @Path;
+        return $Top if $args->{only_one} and not @Path;
+      }
       next;
     }
-    if (/^END:(.*)/i) {
-      die "END $1 in $Current->{type}"
-        unless $Current->{type} eq lc $1;
-      $Current = pop @Path;
-      return $Current if ($args->{only_one} and not @Path);
-      next;
-    }
 
-    # 5.8.2 - Parse '[group "."] name *(";" param) ":" value'
-    #  In v2.1, params may not have "=value" part
-    #  In v4, "," is allowed in non-quoted param value
-    my ($Name) = /^([^;:]*)/gc;
-    my @Params = /\G;(?:([\w\-]+)=)?("[^"]*"|[^";:=]*)/gc;
-    my ($Value) = /\G:(.*)$/g;
+    # a property outside any component has nowhere to go: dropped, as in C
+    push @{$Current->{properties}{$Name}}, $Prop if @Path;
+  }
 
-    # 5.8.2 - Type names and parameter names are case insensitive
-    my $LName = lc $Name;
+  die "VCard not completed\n" if @Path;
 
-    my %Props;
+  return $Top;
+}
 
-    # Remove group from each property name and add as attribute
-    #  (in v4, group names are case insensitive as well)
-    if ($LName =~ s/^(.+)\.(.*?)$/$2/) {
-      $Props{group} = $1;
-    }
+# one escaped character, after a backslash
+sub _pp_unescape {
+  my ($c, $line) = @_;
+  die "EOF after backslash: $line\n" if $c eq '';
+  return ($c eq 'n' or $c eq 'N') ? "\n" : $c;
+}
 
-    $Props{name} = $LName;
+# what follows a ^ (RFC 6868); pos() is just past the ^
+sub _pp_caret {
+  my ($lineref) = @_;
+  return $RFC6868Map{$1} if $$lineref =~ /\G(['n^])/gc;
+  return '^';    # and the next character is read as usual
+}
 
-    # Parse out parameters
-    my %Params;
-    while (@Params) {
-      # Parsed into param => param-value pairs
-      my ($PName, $PValue) = splice @Params, 0, 2;
-      if (not defined $PName) {
+sub _pp_property {
+  my ($line, $args, $MultiField, $MultiParam) = @_;
+  my %Prop;
+
+  # 5.8.2 - '[group "."] name *(";" param) ":" value'
+  $line =~ /\G([^;:]*)([;:])/gc
+    or die "End of line while parsing entry name: $line\n";
+  my ($Key, $Sep) = ($1, $2);
+  if ($Key =~ /^([^.]*)\.(.*)$/s) {
+    my ($Group, $Rest) = ($1, $2);
+    die "Multiple group levels in property name: $line\n" if $Rest =~ /\./;
+    $Prop{group} = _lc($Group);
+    $Key = $Rest;
+  }
+  $Prop{name} = _lc($Key);
+
+  my @Params;    # [name, value], in order
+  if ($Sep eq ';') {
+    PARAM: while (1) {
+      $line =~ /\G([^=;:]*)([=;:]?)/gc;
+      my ($PKey, $PSep) = ($1, $2);
+      die "End of line while parsing parameter key: $line\n" if $PSep eq '';
+      my ($PName, $PValue, $HasEq);
+      if ($PSep eq '=') {
+        $PName = _lc($PKey);
+        $HasEq = 1;
+      }
+      else {
+        # a bare parameter (vCard 2.1); the ; or : is read below
+        pos($line)--;
         if ($args->{barekeys}) {
-          $PName = $PValue;
-          $PValue = undef;
+          $PName = _lc($PKey);
         }
         else {
           $PName = 'type';
+          $PValue = $PKey;
         }
       }
-
-      # 5.8.2 - parameter names are case insensitive
-      my $LPName = lc $PName;
-
-      my @PValue = (undef);
-      if (defined $PValue) {
-        $PValue =~ s/^"(.*)"$/$1/;
-        # \n needed for label, but assume any \; is meant to be ; as well
-        $PValue =~ s#\\(.)#$UnescapeMap{$1} // $1#ge;
-        # And RFC6868 recoding
-        $PValue =~ s/\^([n^'])/$RFC6868Map{$1}/g;
-        if ($MultiParamMap{$LPName}) {
-          @PValue = split /,/, $PValue;
+      my $Multi = $MultiParam->{$PName};
+      my $Buf = '';
+      while (1) {
+        if ($line =~ /\G\\(.?)/gcs) {
+          $Buf .= _pp_unescape($1, $line);
+        }
+        elsif ($line =~ /\G\^/gc) {
+          $Buf .= _pp_caret(\$line);
+        }
+        elsif ($line =~ /\G"/gc) {
+          while (1) {
+            if    ($line =~ /\G"/gc)       { last }
+            elsif ($line =~ /\G\\(.?)/gcs) { $Buf .= _pp_unescape($1, $line) }
+            elsif ($line =~ /\G\^/gc)      { $Buf .= _pp_caret(\$line) }
+            elsif ($Multi and $line =~ /\G,/gc) {
+              push @Params, [$PName, $Buf];
+              ($Buf, $PValue) = ('', undef);
+            }
+            elsif ($Multi ? $line =~ /\G([^"\\^,]+)/gc : $line =~ /\G([^"\\^]+)/gc) { $Buf .= $1 }
+            else { die "End of line while parsing quoted value: $line\n" }
+          }
+        }
+        elsif ($line =~ /\G([:;])/gc) {
+          $PValue = $Buf if $HasEq;
+          push @Params, [$PName, $PValue];
+          last PARAM if $1 eq ':';
+          next PARAM;
+        }
+        elsif ($Multi and $line =~ /\G,/gc) {
+          push @Params, [$PName, $HasEq ? $Buf : $PValue];
+          ($Buf, $PValue) = ('', undef);
+        }
+        elsif ($Multi ? $line =~ /\G([^\\^":;,]+)/gc : $line =~ /\G([^\\^":;]+)/gc) {
+          $Buf .= $1;
         }
         else {
-          @PValue = ($PValue);
+          die "End of line while parsing parameter value: $line\n";
         }
       }
-
-      if (exists $Params{$LPName}) {
-        push @{$Params{$LPName}}, @PValue;
-      } else {
-        $Params{$LPName} = \@PValue;
-      }
     }
-    $Props{params} = \%Params if keys %Params;
-
-    my $Encoding = $Params{encoding};
-
-    if ($MultiFieldMap{$LName}) {
-      # use negative 'limit' to force trailing fields
-      $Value = [ split /(?<!\\);/, $Value, -1 ];
-      s#\\(.)#$UnescapeMap{$1} // $1#ge for @$Value;
-      $Props{values} = $Value;
-    } elsif ($Encoding && lc $Encoding eq 'b') {
-      # Don't bother unescaping base64 value
-
-      $Props{value} = $Value;
-    } else {
-      $Value =~ s#\\(.)#$UnescapeMap{$1} // $1#ge;
-      $Props{value} = $Value;
-    }
-
-    push @{$Current->{properties}->{$LName}}, \%Props;
   }
 
-  # something did a BEGIN but no END - TODO, unwind this nicely as
-  # it may be more than one level
-  die "BEGIN $Current->{type} without matching END"
-    if @Path;
+  if (@Params) {
+    my %P;
+    for (@Params) {
+      my ($PName, $PValue) = @$_;
+      if    (defined $PValue)    { push @{$P{$PName}}, $PValue }
+      elsif ($args->{barekeys})  { push @{$P{$PName}}, undef }
+      else                       { push @{$P{type}}, $PName }
+    }
+    $Prop{params} = \%P;
+  }
 
-  return $Current;
+  # the value: backslash escapes only; multival fields split on ;
+  my $Rest = substr($line, pos($line));
+  my $Multi = $MultiField->{$Prop{name}};
+
+  # without a backslash there is nothing to unescape
+  if (index($Rest, "\\") < 0) {
+    if ($Multi) { $Prop{values} = [ length $Rest ? split(/;/, $Rest, -1) : '' ] }
+    else        { $Prop{value} = $Rest }
+    return \%Prop;
+  }
+
+  # a single value unescapes in one pass (a lone backslash at the end
+  # escapes nothing, which is an error)
+  if (!$Multi) {
+    die "EOF after backslash: $line\n" if $Rest =~ /(?<!\\)(?:\\\\)*\\\z/;
+    $Rest =~ s/\\(.)/($1 eq 'n' or $1 eq 'N') ? "\n" : $1/ges;
+    $Prop{value} = $Rest;
+    return \%Prop;
+  }
+
+  my @Values = ('');
+  while ($line =~ /\G(?:\\(.?)|(;)|([^\\;]+))/gcs) {
+    if (defined $1) {
+      die "EOF after backslash: $line\n" if $1 eq '';
+      $Values[-1] .= ($1 eq 'n' or $1 eq 'N') ? "\n" : $1;
+    }
+    elsif (defined $2) { push @Values, '' }
+    else               { $Values[-1] .= $3 }
+  }
+  $Prop{values} = \@Values;
+
+  return \%Prop;
 }
 
 sub hash2vcard_pp {
@@ -477,13 +576,16 @@ Wikipedia:
 
     default is barekeys off.
 
-  * max_depth - the deepest that BEGIN ... END components may nest.
-    Input nested deeper is refused: vcard2hash dies with an error saying
-    "nested too deep".  The parser recurses once per level, so without a
-    limit hostile input could exhaust the stack and kill the process.
+  * max_depth - the deepest that BEGIN ... END components may nest
+    (1 allows only top-level components).  Input nested deeper is
+    refused: vcard2hash dies with an error containing "Components nested
+    too deep".  The C parser recurses once per level, so without a limit
+    hostile input could exhaust the stack and kill the process.
 
-    Default is $Text::VCardFast::MAX_DEPTH, which is 64.  A larger value
-    is clamped to 1000 ($Text::VCardFast::HARD_MAX_DEPTH).
+    Default (also used for 0, a negative number or anything that isn't a
+    number) is $Text::VCardFast::MAX_DEPTH, which is 64.  A fraction is
+    truncated, and a larger value is clamped to 1000
+    ($Text::VCardFast::HARD_MAX_DEPTH).
 
   The input is a scalar containing VFILE text, as per RFC 6350 or the various
   earlier RFCs it replaces.  If the perl unicode flag is set on the scalar,

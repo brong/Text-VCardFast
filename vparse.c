@@ -108,9 +108,13 @@ static int _parse_param_quoted(struct vparse_state *state, int multiparam)
          * the next character because it's so common, and LABEL definitely
          * allows \n, so we have to handle that anyway */
         case '\\':
-            /* seen in the wild - \n split by line wrapping */
-            if (state->p[1] == '\r') INC(1);
-            if (state->p[1] == '\n') {
+            /* seen in the wild - \n split by line wrapping: skip every
+             * fold (and CR) up to the escaped character */
+            while (state->p[1] == '\r' || state->p[1] == '\n') {
+                if (state->p[1] == '\r') {
+                    INC(1);
+                    continue;
+                }
                 if (state->p[2] != ' ' && state->p[2] != '\t')
                     return PE_QSTRING_EOL;
                 INC(2);
@@ -126,8 +130,13 @@ static int _parse_param_quoted(struct vparse_state *state, int multiparam)
 
         /* special value quoting for doublequote and endline (RFC 6868) */
         case '^':
-            if (state->p[1] == '\r') INC(1);
-            if (state->p[1] == '\n') {
+            /* seen in the wild - \n split by line wrapping: skip every
+             * fold (and CR) up to the escaped character */
+            while (state->p[1] == '\r' || state->p[1] == '\n') {
+                if (state->p[1] == '\r') {
+                    INC(1);
+                    continue;
+                }
                 if (state->p[2] != ' ' && state->p[2] != '\t')
                     return PE_QSTRING_EOL;
                 INC(2);
@@ -268,9 +277,13 @@ repeat:
     while (*state->p) {
         switch (*state->p) {
         case '\\': /* normal backslash quoting */
-            /* seen in the wild - \n split by line wrapping */
-            if (state->p[1] == '\r') INC(1);
-            if (state->p[1] == '\n') {
+            /* seen in the wild - \n split by line wrapping: skip every
+             * fold (and CR) up to the escaped character */
+            while (state->p[1] == '\r' || state->p[1] == '\n') {
+                if (state->p[1] == '\r') {
+                    INC(1);
+                    continue;
+                }
                 if (state->p[2] != ' ' && state->p[2] != '\t')
                     return PE_PARAMVALUE_EOL;
                 INC(2);
@@ -285,9 +298,13 @@ repeat:
             break;
 
         case '^': /* special value quoting for doublequote (RFC 6868) */
-            /* seen in the wild - \n split by line wrapping */
-            if (state->p[1] == '\r') INC(1);
-            if (state->p[1] == '\n') {
+            /* seen in the wild - \n split by line wrapping: skip every
+             * fold (and CR) up to the escaped character */
+            while (state->p[1] == '\r' || state->p[1] == '\n') {
+                if (state->p[1] == '\r') {
+                    INC(1);
+                    continue;
+                }
                 if (state->p[2] != ' ' && state->p[2] != '\t')
                     return PE_PARAMVALUE_EOL;
                 INC(2);
@@ -398,7 +415,9 @@ static int _parse_entry_key(struct vparse_state *state)
         case '\n':
             if (state->p[1] == ' ' || state->p[1] == '\t') /* wrapped line */
                 INC(2);
-            else if (!state->buf.len) /* no key yet?  blank intermediate lines are OK */
+            /* no key yet?  blank intermediate lines are OK - but not after
+             * a group, or "item.\n" would join the next line to the name */
+            else if (!state->buf.len && !state->entry->group)
                 INC(1);
             else
                 return PE_NAME_EOL;
@@ -429,9 +448,13 @@ repeat:
         switch (*state->p) {
         /* only one type of quoting */
         case '\\':
-            /* seen in the wild - \n split by line wrapping */
-            if (state->p[1] == '\r') INC(1);
-            if (state->p[1] == '\n') {
+            /* seen in the wild - \n split by line wrapping: skip every
+             * fold (and CR) up to the escaped character */
+            while (state->p[1] == '\r' || state->p[1] == '\n') {
+                if (state->p[1] == '\r') {
+                    INC(1);
+                    continue;
+                }
                 if (state->p[2] != ' ' && state->p[2] != '\t')
                     return PE_BACKQUOTE_EOF;
                 INC(2);
@@ -494,9 +517,13 @@ static int _parse_entry_value(struct vparse_state *state)
         switch (*state->p) {
         /* only one type of quoting */
         case '\\':
-            /* seen in the wild - \n split by line wrapping */
-            if (state->p[1] == '\r') INC(1);
-            if (state->p[1] == '\n') {
+            /* seen in the wild - \n split by line wrapping: skip every
+             * fold (and CR) up to the escaped character */
+            while (state->p[1] == '\r' || state->p[1] == '\n') {
+                if (state->p[1] == '\r') {
+                    INC(1);
+                    continue;
+                }
                 if (state->p[2] != ' ' && state->p[2] != '\t')
                     return PE_BACKQUOTE_EOF;
                 INC(2);
@@ -641,6 +668,13 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
                 state->itemstart = entrystart;
                 return PE_BEGIN_PARAMS;
             }
+            /* nor a group: BEGIN is a literal line in every RFC, and
+             * a second spelling of it only helps things that scan
+             * for component boundaries disagree with this parser */
+            if (state->entry->group) {
+                state->itemstart = entrystart;
+                return PE_BEGIN_GROUP;
+            }
             /* only possible if some idiot passes 'begin' as
              * multivalue field name */
             if (state->entry->multivalue) {
@@ -670,6 +704,10 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
             if (state->entry->params) {
                 state->itemstart = entrystart;
                 return PE_BEGIN_PARAMS;
+            }
+            if (state->entry->group) {
+                state->itemstart = entrystart;
+                return PE_BEGIN_GROUP;
             }
             /* only possible if some idiot passes 'end' as
              * multivalue field name */
@@ -786,6 +824,8 @@ const char *vparse_errstr(int err)
         return "End of line while parsing quoted value";
     case PE_NESTING_TOO_DEEP:
         return "Components nested too deep";
+    case PE_BEGIN_GROUP:
+        return "Group on BEGIN or END field";
     case PE_NOMEM:
         return "Out of memory";
     }

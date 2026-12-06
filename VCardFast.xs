@@ -21,6 +21,12 @@
                 } \
         } STMT_END
 
+/* the length to pass hv_fetch and hv_store for a name as a key: from
+ * character input, negative, which marks the key as UTF-8 (as the name
+ * itself is, through str_u); without that a non-ASCII name was filed
+ * under its raw bytes and not found by its own name */
+#define key_u(val) (is_utf8 ? -(I32)strlen(val) : (I32)strlen(val))
+
 #define str_u(val) (!val ? newSV(0) : is_utf8 ? newSVpvn_utf8((val), strlen(val), 1) : newSVpvn((val), strlen(val)))
 
 
@@ -70,13 +76,15 @@ static HV *_card2perl(struct vparse_card *card, int is_utf8, int barekeys)
             HV *prop = newHV();
             for (param = entry->params; param; param = param->next) {
                 if (param->value)
-                    hv_store_aa(prop, param->name, strlen(param->name), str_u(param->value));
+                    hv_store_aa(prop, param->name, key_u(param->name), str_u(param->value));
+                else if (barekeys)
+                    hv_store_aa(prop, param->name, key_u(param->name), newSV(0));
                 else
                     hv_store_aa(prop, "type", 4, str_u(param->name));
             }
             hv_store(item, "params", 6, newRV_noinc( (SV *) prop), 0);
         }
-        hv_store_aa(prophash, entry->name, strlen(entry->name), newRV_noinc( (SV *) item));
+        hv_store_aa(prophash, entry->name, key_u(entry->name), newRV_noinc( (SV *) item));
     }
 
     return res;
@@ -192,8 +200,13 @@ _vcard2hash(src, conf)
         if ((key = hv_fetch(conf, "only_one", 8, 0)) && SvTRUE(*key))
             only_one = 1;
 
-        if ((key = hv_fetch(conf, "max_depth", 9, 0)) && SvOK(*key))
-            max_depth = SvIV(*key);
+        /* clamped while still an IV: an int could wrap a huge one round
+         * to something small (vparse_parse clamps the rest) */
+        if ((key = hv_fetch(conf, "max_depth", 9, 0)) && SvOK(*key)) {
+            IV iv = SvIV(*key);
+            max_depth = iv > VPARSE_HARD_MAX_DEPTH ? VPARSE_HARD_MAX_DEPTH
+                      : iv < 0 ? 0 : (int)iv;
+        }
 
         memset(&parser, 0, sizeof(struct vparse_state));
         parser.base = src;
