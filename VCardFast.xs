@@ -148,6 +148,7 @@ _vcard2hash(src, conf)
         int is_utf8 = 0;
         int barekeys = 0;
         int only_one = 0;
+        int max_depth = 0;
         int r;
         SV **key;
 
@@ -166,11 +167,15 @@ _vcard2hash(src, conf)
         if ((key = hv_fetch(conf, "only_one", 8, 0)) && SvTRUE(*key))
             only_one = 1;
 
+        if ((key = hv_fetch(conf, "max_depth", 9, 0)) && SvOK(*key))
+            max_depth = SvIV(*key);
+
         memset(&parser, 0, sizeof(struct vparse_state));
         parser.base = src;
         parser.multival = multival;
         parser.multiparam = multiparam;
         parser.barekeys = barekeys;
+        parser.max_depth = max_depth;
 
         r = vparse_parse(&parser, only_one);
         if (r) _die_error(&parser, r);

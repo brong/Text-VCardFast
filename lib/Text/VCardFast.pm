@@ -41,9 +41,19 @@ sub hash2vcard { &hash2vcard_pp }
 
 # Implementation
 
+# Deepest BEGIN nesting vcard2hash allows (the C parser recurses once per
+# BEGIN, so unbounded nesting would run it out of stack).  Real data nests
+# three or four deep.  Override per call with max_depth.
+our $MAX_DEPTH = 64;
+
+# A max_depth asked for past this is clamped to it, as in the C parser:
+# past it, deep enough input could overflow the C stack again.
+our $HARD_MAX_DEPTH = 1000;
+
 sub vcard2hash_c {
     my $vcard = shift;
     my %params = @_;
+    $params{max_depth} //= $MAX_DEPTH;
     if (utf8::is_utf8($vcard)) {
         utf8::encode($vcard);
         $params{is_utf8} = 1;
@@ -95,6 +105,8 @@ sub vcardlines2hash_pp {
 
   # rfc2425, rfc2426, rfc6350, rfc6868
 
+  my $MaxDepth = $args->{max_depth} || $MAX_DEPTH;
+  $MaxDepth = $HARD_MAX_DEPTH if $MaxDepth > $HARD_MAX_DEPTH;
   my @Path;
   my $Current;
   while ($_ = shift @_) {
@@ -111,6 +123,8 @@ sub vcardlines2hash_pp {
     next if /^\s*$/;
 
     if (/^BEGIN:(.*)/i) {
+      die "Components nested too deep (more than $MaxDepth)\n"
+        if @Path >= $MaxDepth;
       push @Path, $Current;
       $Current = { type => lc $1 };
       push @{ $Path[-1]{objects} }, $Current;
@@ -462,6 +476,14 @@ Wikipedia:
     }
 
     default is barekeys off.
+
+  * max_depth - the deepest that BEGIN ... END components may nest.
+    Input nested deeper is refused: vcard2hash dies with an error saying
+    "nested too deep".  The parser recurses once per level, so without a
+    limit hostile input could exhaust the stack and kill the process.
+
+    Default is $Text::VCardFast::MAX_DEPTH, which is 64.  A larger value
+    is clamped to 1000 ($Text::VCardFast::HARD_MAX_DEPTH).
 
   The input is a scalar containing VFILE text, as per RFC 6350 or the various
   earlier RFCs it replaces.  If the perl unicode flag is set on the scalar,

@@ -581,7 +581,7 @@ static int _parse_entry(struct vparse_state *state)
     return _parse_entry_value(state);
 }
 
-static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, int only_one)
+static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, int only_one, int depth)
 {
     struct vparse_card **subp = &card->objects;
     struct vparse_entry **entryp = &card->properties;
@@ -617,6 +617,11 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
                 return PE_BEGIN_PARAMS;
             }
 
+            if (depth >= state->max_depth) {
+                state->itemstart = entrystart;
+                return PE_NESTING_TOO_DEEP;
+            }
+
             MAKE(sub, vparse_card);
             sub->type = strdup(state->entry->v.value);
             LC(sub->type);
@@ -625,7 +630,7 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
             /* we must stitch it in first, because state won't hold it */
             *subp = sub;
             subp = &sub->next;
-            r = _parse_vcard(state, sub, /*only_one*/0);
+            r = _parse_vcard(state, sub, /*only_one*/0, depth + 1);
             if (r) return r;
             if (only_one) return 0;
         }
@@ -676,8 +681,13 @@ int vparse_parse(struct vparse_state *state, int only_one)
 
     state->p = state->base;
 
+    if (state->max_depth <= 0)
+        state->max_depth = VPARSE_DEFAULT_MAX_DEPTH;
+    if (state->max_depth > VPARSE_HARD_MAX_DEPTH)
+        state->max_depth = VPARSE_HARD_MAX_DEPTH;
+
     /* don't parse trailing non-whitespace */
-    return _parse_vcard(state, state->card, only_one);
+    return _parse_vcard(state, state->card, only_one, 0);
 }
 
 void vparse_free(struct vparse_state *state)
@@ -743,6 +753,8 @@ const char *vparse_errstr(int err)
         return "End of data while parsing quoted value";
     case PE_QSTRING_EOL:
         return "End of line while parsing quoted value";
+    case PE_NESTING_TOO_DEEP:
+        return "Components nested too deep";
     }
     return "Unknown error";
 }
