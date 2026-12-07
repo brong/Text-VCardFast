@@ -781,7 +781,10 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
                 return PE_BEGIN_PARAMS;
             }
 
-            if (!card->type || strcasecmp(state->entry->v.value, card->type)) {
+            /* lower-cased as the type was (ASCII only, as the Perl parser
+             * does): strcasecmp would follow the locale */
+            LC(state->entry->v.value);
+            if (!card->type || strcmp(state->entry->v.value, card->type)) {
                 /* special case mismatched card, the "start" was the start of
                  * the card */
                 state->itemstart = cardstart;
@@ -810,9 +813,10 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
 
 int vparse_parse(struct vparse_state *state, int only_one)
 {
-    MAKE(state->card, vparse_card);
+    /* before anything can fail: an error's position is worked out from it */
+    state->p = state->itemstart = state->base;
 
-    state->p = state->base;
+    MAKE(state->card, vparse_card);
 
     if (state->max_depth <= 0)
         state->max_depth = VPARSE_DEFAULT_MAX_DEPTH;

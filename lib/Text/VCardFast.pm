@@ -31,7 +31,7 @@ our @EXPORT = qw(
 	hash2vcard
 );
 
-our $VERSION = '0.14';
+our $VERSION = '0.15';
 
 require XSLoader;
 XSLoader::load('Text::VCardFast', $VERSION);
@@ -391,28 +391,41 @@ sub hash2vcardlines_pp {
     }
 
     # the type is a value, written like one
-    my $Type = uc _write_value($Card->{type});
+    my $Type = _uc(_write_value($Card->{type}));
     push @Lines, ("BEGIN:" . $Type);
 
     for (@OutputProps) {
       # Skip deleted or synthetic properties
       next if $_->{deleted} || $_->{name} eq 'online';
 
-      my $Binary = $_->{binary};
-      if ($Binary) {
-        my $Encoding = ($_->{params}->{encoding} //= []);
-        push @$Encoding, "b" if !@$Encoding;
+      # a binary value is written as base64, marked ENCODING=b unless
+      # it has an encoding already (in the output: the input is left be)
+      my $Params = $_->{params} // {};
+      if ($_->{binary}) {
+        my $E = $Params->{encoding};
+        $Params = { %$Params, encoding => ['b'] } unless ref $E ? @$E : defined $E;
       }
 
       my $LName = $_->{name};
       my $Group = $_->{group};
+
+      # a BEGIN or END line marks a component, so such a property would
+      # read back as one (or, in a group, not at all)
+      croak "hash2vcard: property name " . _show($LName) . " can't be written: BEGIN and END mark components"
+        if _lc($LName // '') =~ /\A(?:begin|end)\z/;
 
       # rfc6350 3.3 - it is RECOMMENDED that property and parameter names be upper-case on output.
       my $Line = _has_group($_)
         ? _write_name('group', $Group, $NameEnds, 1) . "." . _write_name('property name', $LName, $NameEnds)
         : _write_name('property name', $LName, $NameEnds, 1);
 
-      while (my ($Param, $ParamVals) = each %{$_->{params} // {}}) {
+      # in a fixed order (not each: a croak part way through would leave
+      # the hash's iterator there, losing parameters from the next call)
+      for my $Param (sort {
+        ($ParamOutputOrder{$a} // 1000) <=> ($ParamOutputOrder{$b} // 1000)
+          || $a cmp $b
+      } keys %$Params) {
+        my $ParamVals = $Params->{$Param};
         my $PName = _write_name('parameter name', $Param, $ParamEnds);
         for (ref($ParamVals) ? @$ParamVals : $ParamVals) {
           # a bare parameter (barekeys reads EMAIL;HOME as home => [undef])
@@ -506,8 +519,12 @@ sub _write_name {
   croak "hash2vcard: $What " . _show($Name) . " can't be written: it starts with whitespace"
     if $First and $Name =~ /^[ \t]/;
   (my $N = $Name) =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
-  return uc $N;
+  return _uc($N);
 }
+
+# ASCII-only uppercasing, the inverse of _lc: uc would turn a name like
+# "straße" into "STRASSE", which reads back as "strasse"
+sub _uc { (my $s = shift) =~ tr/a-z/A-Z/; return $s }
 
 sub _show { (my $s = shift) =~ s/([^\x20-\x7e])/sprintf '\\x{%x}', ord $1/ge; return "'$s'" }
 
@@ -769,14 +786,26 @@ Wikipedia:
   are generated in UPPERCASE in the card, for maximum compatibility with
   other implementations.
 
-  The output reads back as what was given, whatever the values hold.
+  The output reads back as what was given, whatever the values hold
+  (but a comma in a parameter value is written as it is, so reading back
+  with that parameter in multiparam splits the value there).
   hash2vcard croaks if a property name or group contains CR, LF, ':', ';'
   or '.', if a parameter name contains CR, LF, '=', ';' or ':', or if the
   name that starts a line begins with a space or tab: written out, such a
-  name would end early and inject what follows it.  Other control
+  name would end early and inject what follows it.  It also croaks on a
+  property named BEGIN or END (in any case), which would read back as
+  the start or end of a component.  Other control
   characters (and DEL) are dropped from names and values; TAB is kept,
   and LF in a value is written as \n.  A parameter value of undef is
   written as a bare parameter (;HOME), as barekeys reads it.
+  Parameters are written TYPE first, then PREF, then the rest in
+  alphabetical order.  Names and the card type are upper-cased as ASCII
+  only (as they are lower-cased on reading), so non-ASCII ones read back
+  as themselves.
+
+  A property with a true 'binary' key has its value written as base64,
+  with ENCODING=b added unless it has an encoding parameter already.
+  The hash given is not changed.
 
   Lines are folded to at most 75 octets (of UTF-8), the leading space of
   a continuation included: after every escaped newline, otherwise at a

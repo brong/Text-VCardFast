@@ -252,17 +252,28 @@ _vcard2hash(srcsv, conf)
          * makes it a fold), so take every one out before it reads the
          * input; or, for the cr_is_eol option (input whose lines end in
          * CR alone), turn each into a newline.  Into a copy, freed with
-         * the scope however the parse ends; none is needed without a CR. */
-        if ((cr = memchr(src, '\r', srclen))) {
+         * the scope however the parse ends.
+         *
+         * The parser reads up to a NUL, so the input is also copied
+         * unless it is known to have one after it: in srcsv's own buffer.
+         * A buffer srcsv doesn't own (SvLEN 0: a string mapped from a
+         * file, say) may end at an unmapped page. */
+        cr = memchr(src, '\r', srclen);
+        if (cr || !(SvPOKp(srcsv) && SvPVX_const(srcsv) == src
+                    && SvLEN(srcsv) > srclen && !src[srclen])) {
             SV *copy = sv_2mortal(newSV(srclen + 1));
             char *out = SvPVX(copy);
             const char *end = src + srclen;
-            int cr_is_eol = (key = hv_fetch(conf, "cr_is_eol", 9, 0)) && SvTRUE(*key);
+            int cr_is_eol = cr && (key = hv_fetch(conf, "cr_is_eol", 9, 0)) && SvTRUE(*key);
 
-            if (cr_is_eol) {
+            if (!cr || cr_is_eol) {
                 memcpy(out, src, srclen);
-                for (cr = out + (cr - src); cr; cr = memchr(cr + 1, '\r', out + srclen - (cr + 1)))
-                    *(char *) cr = '\n';
+                if (cr_is_eol) {
+                    char *q;
+                    for (q = out + (cr - src); q < out + srclen; q++)
+                        if (*q == '\r')
+                            *q = '\n';
+                }
                 out += srclen;
             }
             else {
