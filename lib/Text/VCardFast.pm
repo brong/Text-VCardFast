@@ -72,11 +72,13 @@ sub vcard2hash_c {
     # the call)
     $params{max_depth} = !defined $params{max_depth} && $MAX_DEPTH eq '64'
       ? 64 : _max_depth($params{max_depth});
-    if (utf8::is_utf8($$vcard)) {
+    # (always set, as cr_is_eol is below: characters out for characters
+    # in, as from vcard2hash_pp, never bytes flagged as UTF-8 on request)
+    $params{is_utf8} = utf8::is_utf8($$vcard) ? 1 : 0;
+    if ($params{is_utf8}) {
         my $copy = $$vcard;
         utf8::encode($copy);
         $vcard = \$copy;
-        $params{is_utf8} = 1;
     }
     # as _prepare does, but leaving the CRs to _vcard2hash
     if (index($$vcard, "\0") >= 0) {
@@ -453,9 +455,15 @@ sub hash2vcardlines_pp {
         $Value = encode_base64($Value, '');
 
       } else {
-        my @Values = map {
-          my $V = ref($_) ? $$_ : $_; # Modify copy
-          $V //= '';
+        my @Values = map { my $V = ref($_) ? $$_ : $_; $V // '' } ref $Value ? @$Value : $Value;
+
+        # a prefix the caller cut off the value (a URI scheme, say) goes
+        # back on before escaping, so it is written as part of the value
+        my $ProtoStrip = $_->{proto_strip};
+        $Values[0] = $ProtoStrip . ($Values[0] // '') if defined $ProtoStrip and length $ProtoStrip;
+
+        @Values = map {
+          my $V = $_; # Modify copy
           # rfc6350 3.4 (v4, assume clarifies many v3 semantics)
           # - a SEMICOLON in a field of such a "compound" property MUST be
           #   escaped with a BACKSLASH character
@@ -469,18 +477,13 @@ sub hash2vcardlines_pp {
           #   or an 'N' (U+004E).
           $V =~ s/\n/\\n/g;
           $V;
-        } ref $Value ? @$Value : $Value;
+        } @Values;
 
         $Value = join ";", @Values;
 
         # no control characters but TAB (LF is escaped above): other
         # parsers end a line at a bare CR, VT, FF...
         $Value =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
-
-        # Stripped v4 proto prefix, add it back
-        if (my $ProtoStrip = $_->{proto_strip}) {
-          $Value = $ProtoStrip . $Value;
-        }
       }
 
       $Line .= $Value;
@@ -719,7 +722,8 @@ Wikipedia:
 
   The input is a scalar containing VFILE text, as per RFC 6350 or the various
   earlier RFCs it replaces.  If the perl unicode flag is set on the scalar,
-  then it will be propagated to the output values (and to the hash keys).
+  then it will be propagated to the output values (and to the hash keys);
+  if not, they are bytes, as the input is.
 
   NUL bytes and CR characters are removed from the input before parsing,
   so a bare CR is never kept in a value.  Input with no LF followed by a
@@ -797,6 +801,11 @@ Wikipedia:
   A property with a true 'binary' key has its value written as base64,
   with ENCODING=b added unless it has an encoding parameter already.
   The hash given is not changed.
+
+  A property's 'proto_strip', if set, is put back on the front of its
+  value (of the first, for a multival property) before it is escaped:
+  for a caller that cut a URI scheme such as "tel:" off the value.
+  Properties with a true 'deleted' key, or named 'online', are skipped.
 
   Lines are folded to at most 75 octets (of UTF-8), the leading space of
   a continuation included: after every escaped newline, otherwise at a

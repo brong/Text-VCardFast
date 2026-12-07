@@ -20,6 +20,13 @@ Revision history for Perl extension Text::VCardFast.
 	  one does, not with strcasecmp (which follows the locale)
 	- no invalid pointer arithmetic in the error report if the parser's
 	  first allocation fails
+	- vcard2hash_c ignores an is_utf8 option: whether values and keys are
+	  characters follows the input, as in vcard2hash_pp.  Passed with
+	  bytes, it flagged them as UTF-8 whatever they held, making
+	  malformed strings.
+	- hash2vcard puts proto_strip back on the value before escaping it
+	  and dropping control characters, not after: it reads back as the
+	  value it was cut from, and can't end the line
 
 0.14  2026-12-07
 	- vcard2hash is about a third faster (1.35-1.5x the throughput on

@@ -206,4 +206,21 @@ for my $n (qw(begin end BEGIN End)) {
   is($p && $p->[0]{group}, 'ß', 'non-ASCII group kept');
 }
 
+# proto_strip (a URI prefix a caller cut off the value, such as "tel:")
+# goes back on the value before it is escaped and cleaned, so it reads
+# back as the value it was cut from, and can't end the line
+{
+  my ($got, $text) = roundtrip({ name => 'tel', value => '+61 3 1234', proto_strip => 'tel:' });
+  like($text, qr/^TEL:tel:\+61 3 1234$/m, 'proto_strip: put back') or diag $text;
+  is($got->[0]{value}, 'tel:+61 3 1234', 'proto_strip: reads back');
+
+  ($got, $text) = roundtrip({ name => 'tel', value => 'x', proto_strip => "a;b\\c\nd\re\x00:" });
+  is(scalar @$got, 1, 'hostile proto_strip: one property') or diag $text;
+  is($got->[0]{value}, "a;b\\c\nde:x", 'hostile proto_strip: escaped and cleaned like the value') or diag $text;
+  unlike($text, qr/\r/, 'hostile proto_strip: no CR written');
+
+  ($got, $text) = roundtrip({ name => 'x-multi', values => ['a', 'b'], proto_strip => 'p;' }, multival => ['x-multi']);
+  is_deeply($got->[0]{values}, ['p;a', 'b'], 'proto_strip on values: on the first') or diag $text;
+}
+
 done_testing;
