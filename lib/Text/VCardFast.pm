@@ -5,8 +5,7 @@ use warnings;
 
 use Carp qw(croak);
 use Scalar::Util qw(looks_like_number);
-use Encode qw(decode_utf8 encode_utf8);
-use MIME::Base64 qw(decode_base64 encode_base64);
+use MIME::Base64 qw(encode_base64);
 
 require Exporter;
 
@@ -58,8 +57,6 @@ our $HARD_MAX_DEPTH = 1000;
 # once, so the C parser never sees a value an int can't hold.
 sub _max_depth {
   my ($Depth) = @_;
-  # the usual case, quickly: no option, and the default left alone
-  return $MAX_DEPTH if !defined $Depth and $MAX_DEPTH eq '64';
   for my $D ($Depth, $MAX_DEPTH, 64) {
     next unless defined $D and looks_like_number($D) and int($D) > 0;
     return int($D) > $HARD_MAX_DEPTH ? $HARD_MAX_DEPTH : int($D);
@@ -71,7 +68,8 @@ sub vcard2hash_c {
     # change in it (which _vcard2hash does for CRs, in C)
     my $vcard = \$_[0];
     my %params = @_[1 .. $#_];
-    # (the usual case, without the call: as _max_depth works it out)
+    # (the usual case, no option and the default left alone, without
+    # the call)
     $params{max_depth} = !defined $params{max_depth} && $MAX_DEPTH eq '64'
       ? 64 : _max_depth($params{max_depth});
     if (utf8::is_utf8($$vcard)) {
@@ -483,11 +481,6 @@ sub hash2vcardlines_pp {
         if (my $ProtoStrip = $_->{proto_strip}) {
           $Value = $ProtoStrip . $Value;
         }
-
-        # If it's a perl unicode string, make it utf-8 bytes
-        #if (utf8::is_utf8($Value)) {
-          #$Value = encode_utf8($Value);
-        #}
       }
 
       $Line .= $Value;
@@ -608,8 +601,6 @@ sub _foldpoint {
 }
 
 # }}}
-
-1;
 
 1;
 __END__

@@ -37,8 +37,7 @@ PE_QSTRING_EOL,
 PE_QSTRING_COMMA,
 PE_NESTING_TOO_DEEP,
 PE_BEGIN_GROUP,
-PE_NOMEM,
-PE_NUMERR /* last */
+PE_NOMEM
 };
 
 struct vparse_list {
@@ -106,6 +105,8 @@ struct vparse_errorpos {
 
 extern int vparse_parse(struct vparse_state *state, int only_one);
 extern void vparse_free(struct vparse_state *state);
+/* frees a multival or multiparam list (vparse_free frees the state's) */
+extern void vparse_free_list(struct vparse_list *list);
 extern void vparse_fillpos(struct vparse_state *state, struct vparse_errorpos *pos);
 extern const char *vparse_errstr(int err);
 

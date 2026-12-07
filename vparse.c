@@ -1,19 +1,9 @@
 /* vparse.c : fast vcard parser */
 
-#include <ctype.h>
 #include <stdint.h>
 #include <string.h>
-#include <stdio.h>
-#include <fcntl.h>
 
 #include "vparse.h"
-
-static int strcmpsafe(const char *a, const char *b)
-{
-   if (!a) a = "";
-   if (!b) b = "";
-   return strcmp(a, b);
-}
 
 #define LC(s) do { char *p; for (p = s; *p; p++) if (*p >= 'A' && *p <= 'Z') *p += ('a' - 'A'); } while (0)
 
@@ -281,7 +271,8 @@ static int _parse_param_quoted(struct vparse_state *state, int multiparam)
         case ',':
             if (multiparam)
                 return PE_QSTRING_COMMA;
-            /* or fall through, comma isn't special */
+            PUTRUN(stop_quoted); /* not special: as default */
+            break;
 
         default:
             PUTRUN(stop_quoted);
@@ -343,9 +334,10 @@ static int _next_multiparam(struct vparse_state *state,
 {
     struct vparse_param *next;
 
-    if (haseq)
+    if (haseq) {
         DUP(state->param->value, _buf_take(state, 0));
         state->param->valuelen = state->taken;
+    }
     MAKE(next, vparse_param);
     /* names are never written to once made, so they can share */
     next->name = state->param->name;
@@ -374,7 +366,7 @@ repeat:
     if (r) return r;
 
     for (item = state->multiparam; item; item = item->next) {
-        if (!strcmpsafe(state->param->name, item->s)) {
+        if (!strcmp(state->param->name, item->s)) {
             multiparam = 1;
             break;
         }
@@ -449,9 +441,10 @@ repeat:
 
         case ':':
             /* done - all parameters parsed */
-            if (haseq)
+            if (haseq) {
                 DUP(state->param->value, _buf_take(state, 0));
                 state->param->valuelen = state->taken;
+            }
             *paramp = state->param;
             state->param = NULL;
             INC(1);
@@ -459,9 +452,10 @@ repeat:
 
         case ';':
             /* another parameter to parse */
-            if (haseq)
+            if (haseq) {
                 DUP(state->param->value, _buf_take(state, 0));
                 state->param->valuelen = state->taken;
+            }
             *paramp = state->param;
             paramp = &state->param->next;
             INC(1);
@@ -481,9 +475,11 @@ repeat:
                 r = _next_multiparam(state, &paramp, haseq);
                 if (r) return r;
                 INC(1);
-                break;
             }
-            /* or fall through, comma isn't special */
+            else {
+                PUTRUN(stop_paramvalue); /* not special: as default */
+            }
+            break;
 
         default:
             PUTRUN(stop_paramvalue);
@@ -521,14 +517,10 @@ static int _parse_entry_key(struct vparse_state *state)
             INC(1);
             break; /* just skip */
         case '\n':
-            if (state->p[1] == ' ' || state->p[1] == '\t') /* wrapped line */
-                INC(2);
-            /* no key yet?  blank intermediate lines are OK - but not after
-             * a group, or "item.\n" would join the next line to the name */
-            else if (!state->buf.len && !state->entry->group)
-                INC(1);
-            else
+            /* (blank lines before an entry were skipped by _parse_vcard) */
+            if (state->p[1] != ' ' && state->p[1] != '\t')
                 return PE_NAME_EOL;
+            INC(2);
             break;
 
         default:
@@ -616,7 +608,7 @@ static int _parse_entry_value(struct vparse_state *state)
     struct vparse_list *item;
 
     for (item = state->multival; item; item = item->next)
-        if (!strcmpsafe(state->entry->name, item->s))
+        if (!strcmp(state->entry->name, item->s))
             return _parse_entry_multivalue(state);
 
     NOTESTART();
@@ -672,30 +664,6 @@ out:
     return 0;
 }
 
-/* FREE MEMORY */
-
-static void _free_list(struct vparse_list *list)
-{
-    struct vparse_list *listnext;
-
-    for (; list; list = listnext) {
-        listnext = list->next;
-        free(list->s);
-        free(list);
-    }
-}
-
-static void _free_state(struct vparse_state *state)
-{
-    buf_free(&state->buf);
-    /* the tree, and anything half made, are all in the arena */
-    _arena_free(state);
-    _free_list(state->multival);
-    _free_list(state->multiparam);
-
-    memset(state, 0, sizeof(struct vparse_state));
-}
-
 static int _parse_entry(struct vparse_state *state)
 {
     int r = _parse_entry_key(state);
@@ -726,7 +694,7 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
         r = _parse_entry(state);
         if (r) return r;
 
-        if (!strcmpsafe(state->entry->name, "begin")) {
+        if (!strcmp(state->entry->name, "begin")) {
             /* shouldn't be any params */
             if (state->entry->params) {
                 state->itemstart = entrystart;
@@ -764,7 +732,7 @@ static int _parse_vcard(struct vparse_state *state, struct vparse_card *card, in
             if (r) return r;
             if (only_one) return 0;
         }
-        else if (!strcmpsafe(state->entry->name, "end")) {
+        else if (!strcmp(state->entry->name, "end")) {
             /* shouldn't be any params */
             if (state->entry->params) {
                 state->itemstart = entrystart;
@@ -827,9 +795,26 @@ int vparse_parse(struct vparse_state *state, int only_one)
     return _parse_vcard(state, state->card, only_one, 0);
 }
 
+void vparse_free_list(struct vparse_list *list)
+{
+    struct vparse_list *next;
+
+    for (; list; list = next) {
+        next = list->next;
+        free(list->s);
+        free(list);
+    }
+}
+
 void vparse_free(struct vparse_state *state)
 {
-    _free_state(state);
+    buf_free(&state->buf);
+    /* the tree, and anything half made, are all in the arena */
+    _arena_free(state);
+    vparse_free_list(state->multival);
+    vparse_free_list(state->multiparam);
+
+    memset(state, 0, sizeof(struct vparse_state));
 }
 
 void vparse_fillpos(struct vparse_state *state, struct vparse_errorpos *pos)
@@ -899,68 +884,3 @@ const char *vparse_errstr(int err)
     }
     return "Unknown error";
 }
-
-#ifdef DEBUG
-static int _dump_card(struct vparse_card *card)
-{
-    struct vparse_entry *entry;
-    struct vparse_param *param;
-    struct vparse_card *sub;
-
-    printf("begin:%s\n", card->type);
-    for (entry = card->properties; entry; entry = entry->next) {
-        printf("%s", entry->name);
-        for (param = entry->params; param; param = param->next)
-            printf(";%s=%s", param->name, param->value);
-        if (entry->multivalue)
-            printf(":multivalue\n");
-        else
-            printf(":%s\n", entry->v.value);
-    }
-    for (sub = card->objects; sub; sub = sub->next)
-        _dump_card(sub);
-    printf("end:%s\n", card->type);
-}
-
-static int _dump(struct vparse_card *card)
-{
-    _dump_card(card->objects);
-}
-
-int main(int argv, const char **argc)
-{
-    const char *fname = argc[1];
-    struct stat sbuf;
-    int fd = open(fname, O_RDONLY);
-    struct vparse_state parser;
-    char *data;
-    int r;
-
-    memset(&parser, 0, sizeof(struct vparse_state));
-
-    fstat(fd, &sbuf);
-    data = malloc(sbuf.st_size+1);
-
-    read(fd, data, sbuf.st_size);
-    data[sbuf.st_size] = '\0';
-
-    parser.base = data;
-    r = vparse_parse(&parser);
-    if (r) {
-        struct vparse_errorpos pos;
-        vparse_fillpos(&parser, &pos);
-        printf("error %s at line %d char %d: %.*s ... %.*s <--- (started at line %d char %d)\n",
-              vparse_errstr(r), pos.errorline, pos.errorchar,
-              20, parser.base + pos.startpos,
-              20, parser.base + pos.errorpos - 20,
-              pos.startline, pos.startchar);
-        return 1;
-    }
-
-    _dump(parser.card);
-
-    vparse_free(&parser);
-
-    return 0;
-}
-#endif

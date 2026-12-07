@@ -36,20 +36,17 @@ static void _push_aa(pTHX_ HV *hv, const char *key, I32 klen, U32 hash, SV *sv)
                                          NULL, hash);
     AV *av;
 
-    if (SvROK(*svp) && SvTYPE(SvRV(*svp)) == SVt_PVAV) {
+    /* every slot in these hashes is made here, so it is either new
+     * (an empty SV) or a reference to an array */
+    if (SvROK(*svp)) {
         av = (AV *) SvRV(*svp);
     }
     else {
+        /* the new slot: make it the reference in place */
         av = newAV();
-        if (SvTYPE(*svp) == SVt_NULL) {
-            /* the new slot: make it the reference in place */
-            sv_upgrade(*svp, SVt_IV);
-            SvRV_set(*svp, (SV *) av);
-            SvROK_on(*svp);
-        }
-        else {
-            sv_setsv(*svp, sv_2mortal(newRV_noinc((SV *) av)));
-        }
+        sv_upgrade(*svp, SVt_IV);
+        SvRV_set(*svp, (SV *) av);
+        SvROK_on(*svp);
     }
     av_push(av, sv);
 }
@@ -155,17 +152,6 @@ static void _die_error(pTHX_ struct vparse_state *state, int err)
           pos.startline, pos.startchar);
 }
 
-static void _free_keys(struct vparse_list *list)
-{
-    struct vparse_list *next;
-
-    for (; list; list = next) {
-        next = list->next;
-        free(list->s);
-        free(list);
-    }
-}
-
 /* copies the strings in an array ref option into *out; returns non-zero
  * if out of memory, with what was copied so far in *out to be freed */
 static int _get_keys(pTHX_ SV **key, struct vparse_list **out)
@@ -225,8 +211,8 @@ _vcard2hash(srcsv, conf)
             r = _get_keys(aTHX_ key, &multiparam);
 
         if (r) {
-            _free_keys(multival);
-            _free_keys(multiparam);
+            vparse_free_list(multival);
+            vparse_free_list(multiparam);
             croak("error %s", vparse_errstr(PE_NOMEM));
         }
 
