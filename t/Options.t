@@ -35,4 +35,21 @@ $multival[2] = 'n';
 my $hash = Text::VCardFast::vcard2hash($card, multival => \@multival);
 is_deeply($hash->{objects}[0]{properties}{n}[0]{values}, ['a', 'b'], 'sparse multival still applies');
 
+# An option can be an object whose truth is worked out by Perl code: the
+# input is read after that has run, so code that changes it is safe.
+{
+  package ChangesInput;
+  our $Input;
+  use overload bool => sub { $Input = "BEGIN:B\rEND:B\r" . ("\r" x 100_000); 1 }, fallback => 1;
+}
+for my $opt (qw(only_one barekeys)) {
+  # (lines ending in CR, built up in place: otherwise perl shares the
+  # buffer, which keeps the old one alive)
+  $ChangesInput::Input = '';
+  $ChangesInput::Input .= "BEGIN:A\rX:" . ("x" x 5000);
+  $ChangesInput::Input .= "\rEND:A\r";
+  my $got = eval { Text::VCardFast::vcard2hash($ChangesInput::Input, $opt => bless({}, 'ChangesInput')) };
+  is($got && $got->{objects}[0]{type}, 'b', "$opt changes the input: the new input is read") or diag $@;
+}
+
 done_testing;

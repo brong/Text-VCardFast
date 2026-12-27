@@ -195,6 +195,11 @@ static int _get_keys(pTHX_ SV **key, struct vparse_list **out)
     return 0;
 }
 
+static void _free_parser(pTHX_ void *parser)
+{
+    vparse_free((struct vparse_state *) parser);
+}
+
 MODULE = Text::VCardFast                PACKAGE = Text::VCardFast                
 
 SV*
@@ -205,47 +210,54 @@ _vcard2hash(srcsv, conf)
     CODE:
         HV *hash;
         struct vparse_state parser;
-        struct vparse_list *multival = NULL;
-        struct vparse_list *multiparam = NULL;
         int is_utf8 = 0;
-        int barekeys = 0;
         int only_one = 0;
-        int max_depth = 0;
+        int cr_is_eol = 0;
         int r;
         SV **key;
         STRLEN srclen;
-        const char *src = SvPV(srcsv, srclen);
+        const char *src;
         const char *cr;
+
+        /* reading an option can run Perl code (an overloaded or tied
+         * value), which can die: the scope frees the parser then */
+        ENTER;
+        memset(&parser, 0, sizeof(struct vparse_state));
+        SAVEDESTRUCTOR_X(_free_parser, &parser);
 
         r = 0;
         if ((key = hv_fetch(conf, "multival", 8, 0)) && SvTRUE(*key))
-            r = _get_keys(aTHX_ key, &multival);
+            r = _get_keys(aTHX_ key, &parser.multival);
 
         if (!r && (key = hv_fetch(conf, "multiparam", 10, 0)) && SvTRUE(*key))
-            r = _get_keys(aTHX_ key, &multiparam);
+            r = _get_keys(aTHX_ key, &parser.multiparam);
 
-        if (r) {
-            vparse_free_list(multival);
-            vparse_free_list(multiparam);
+        if (r)
             croak("error %s", vparse_errstr(PE_NOMEM));
-        }
 
         if ((key = hv_fetch(conf, "is_utf8", 7, 0)) && SvTRUE(*key))
             is_utf8 = 1;
 
         if ((key = hv_fetch(conf, "barekeys", 8, 0)) && SvTRUE(*key))
-            barekeys = 1;
+            parser.barekeys = 1;
 
         if ((key = hv_fetch(conf, "only_one", 8, 0)) && SvTRUE(*key))
             only_one = 1;
+
+        if ((key = hv_fetch(conf, "cr_is_eol", 9, 0)) && SvTRUE(*key))
+            cr_is_eol = 1;
 
         /* clamped while still an IV: an int could wrap a huge one round
          * to something small (vparse_parse clamps the rest) */
         if ((key = hv_fetch(conf, "max_depth", 9, 0)) && SvOK(*key)) {
             IV iv = SvIV(*key);
-            max_depth = iv > VPARSE_HARD_MAX_DEPTH ? VPARSE_HARD_MAX_DEPTH
-                      : iv < 0 ? 0 : (int)iv;
+            parser.max_depth = iv > VPARSE_HARD_MAX_DEPTH ? VPARSE_HARD_MAX_DEPTH
+                             : iv < 0 ? 0 : (int)iv;
         }
+
+        /* after the options: the code they run can change srcsv, and free
+         * the buffer this points into */
+        src = SvPV(srcsv, srclen);
 
         /* A CR means nothing to the parser (vparse.c skips it nearly
          * everywhere, but not between a newline and the space or tab that
@@ -264,11 +276,10 @@ _vcard2hash(srcsv, conf)
             SV *copy = sv_2mortal(newSV(srclen + 1));
             char *out = SvPVX(copy);
             const char *end = src + srclen;
-            int cr_is_eol = cr && (key = hv_fetch(conf, "cr_is_eol", 9, 0)) && SvTRUE(*key);
 
             if (!cr || cr_is_eol) {
                 memcpy(out, src, srclen);
-                if (cr_is_eol) {
+                if (cr) {
                     char *q;
                     for (q = out + (cr - src); q < out + srclen; q++)
                         if (*q == '\r')
@@ -291,12 +302,7 @@ _vcard2hash(srcsv, conf)
             src = SvPVX(copy);
         }
 
-        memset(&parser, 0, sizeof(struct vparse_state));
         parser.base = src;
-        parser.multival = multival;
-        parser.multiparam = multiparam;
-        parser.barekeys = barekeys;
-        parser.max_depth = max_depth;
 
         r = vparse_parse(&parser, only_one);
         if (r) _die_error(aTHX_ &parser, r);
@@ -304,10 +310,10 @@ _vcard2hash(srcsv, conf)
         {
             struct keyhashes kh;
             _keyhashes(aTHX_ &kh);
-            hash = _card2perl(aTHX_ parser.card, is_utf8, barekeys, &kh);
+            hash = _card2perl(aTHX_ parser.card, is_utf8, parser.barekeys, &kh);
         }
 
-        vparse_free(&parser);
+        LEAVE;
 
         RETVAL = newRV_noinc( (SV *) hash);
     OUTPUT:
