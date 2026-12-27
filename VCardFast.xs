@@ -123,6 +123,22 @@ static HV *_card2perl(pTHX_ struct vparse_card *card, int is_utf8, int barekeys,
     return res;
 }
 
+/* input as an error quotes it: anything but printable ASCII as \x{..}, as
+ * _escape in VCardFast.pm does */
+static SV *_escape(pTHX_ const char *s, size_t len)
+{
+    SV *out = sv_2mortal(newSVpvn("", 0));
+    const char *end = s + len;
+
+    for (; s < end; s++) {
+        if (*s >= 0x20 && *s <= 0x7e)
+            sv_catpvn(out, s, 1);
+        else
+            sv_catpvf(out, "\\x{%x}", (unsigned)(unsigned char)*s);
+    }
+    return out;
+}
+
 static void _die_error(pTHX_ struct vparse_state *state, int err)
 {
     struct vparse_errorpos pos;
@@ -135,24 +151,24 @@ static void _die_error(pTHX_ struct vparse_state *state, int err)
     /* each form quotes a bounded amount of the input: the item an error
      * is in can be as long as the input itself (a whole card, for a
      * mismatched END), and the message is logged */
-    /* (the lengths given to %.*s are ints, each bounded by its test) */
     if (pos.startpos <= 60 && pos.errorpos - pos.startpos <= 120) {
-        int len = (int)(pos.errorpos - pos.startpos);
-        croak("error %s at line %" UVuf " char %" UVuf ": %.*s ---> %.*s <---",
+        size_t len = pos.errorpos - pos.startpos;
+        croak("error %s at line %" UVuf " char %" UVuf ": %" SVf " ---> %" SVf " <---",
           vparse_errstr(err), (UV)pos.errorline, (UV)pos.errorchar,
-          (int)pos.startpos, src, len, src + pos.startpos);
+          SVfARG(_escape(aTHX_ src, pos.startpos)),
+          SVfARG(_escape(aTHX_ src + pos.startpos, len)));
     }
     if (pos.errorpos - pos.startpos < 40) {
-        int len = (int)(pos.errorpos - pos.startpos);
-        croak("error %s at line %" UVuf " char %" UVuf ": ... %.*s ---> %.*s <---",
+        size_t len = pos.errorpos - pos.startpos;
+        croak("error %s at line %" UVuf " char %" UVuf ": ... %" SVf " ---> %" SVf " <---",
           vparse_errstr(err), (UV)pos.errorline, (UV)pos.errorchar,
-          40 - len, src + pos.errorpos - 40,
-          len, src + pos.startpos);
+          SVfARG(_escape(aTHX_ src + pos.errorpos - 40, 40 - len)),
+          SVfARG(_escape(aTHX_ src + pos.startpos, len)));
     }
-    croak("error %s at line %" UVuf " char %" UVuf ": %.*s ... %.*s <--- (started at line %" UVuf " char %" UVuf ")",
+    croak("error %s at line %" UVuf " char %" UVuf ": %" SVf " ... %" SVf " <--- (started at line %" UVuf " char %" UVuf ")",
           vparse_errstr(err), (UV)pos.errorline, (UV)pos.errorchar,
-          20, src + pos.startpos,
-          20, src + pos.errorpos - 20,
+          SVfARG(_escape(aTHX_ src + pos.startpos, 20)),
+          SVfARG(_escape(aTHX_ src + pos.errorpos - 20, 20)),
           (UV)pos.startline, (UV)pos.startchar);
 }
 

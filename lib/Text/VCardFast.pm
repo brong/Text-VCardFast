@@ -209,8 +209,11 @@ sub _pp_parse {
 sub _pp_die {
   my ($reason, $line) = @_;
   $line = substr($line, 0, 120) . '...' if length $line > 120;
-  die "$reason: $line\n";
+  die "$reason: " . _escape($line) . "\n";
 }
+
+# text for an error message, with anything but printable ASCII as \x{..}
+sub _escape { (my $s = shift) =~ s/([^\x20-\x7e])/sprintf '\x{%x}', ord $1/ge; return $s }
 
 # one escaped character, after a backslash
 sub _pp_unescape {
@@ -556,8 +559,7 @@ sub _uc { (my $s = shift) =~ tr/a-z/A-Z/; return $s }
 # a name for an error message: at most its first 60 characters
 sub _show {
   my $Name = shift;
-  my $Text = substr($Name, 0, 60);
-  $Text =~ s/([^\x20-\x7e])/sprintf '\\x{%x}', ord $1/ge;
+  my $Text = _escape(substr($Name, 0, 60));
   $Text .= '...' if length $Name > 60;
   return "'$Text'";
 }
@@ -791,7 +793,8 @@ Wikipedia:
   On malformed input vcard2hash dies, so call it in an eval.
   vcard2hash_c dies with "error <reason> at line N char M: <context>",
   vcard2hash_pp with "<reason>: <line>"; the reasons are the same.  Both
-  quote only part of a long line.
+  quote only part of a long line, with anything but printable ASCII
+  written as \x{..}.
 
   vcard2hash is vcard2hash_c.  vcard2hash_pp takes the same options and
   reads the same grammar, giving the same result (t/Consistency.t checks
