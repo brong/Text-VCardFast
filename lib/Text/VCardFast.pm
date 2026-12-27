@@ -116,7 +116,9 @@ sub _prepare {
   my ($vcard) = @_;
   # (each tr only where it has something to drop: tr copies the input)
   $vcard =~ tr/\0//d if index($vcard, "\0") >= 0;
-  unless ($vcard =~ m/\n\S/) {
+  # (/a: only ASCII whitespace counts, as in vcard2hash_c, which tests
+  # the UTF-8 octets)
+  unless ($vcard =~ m/\n\S/a) {
     # cruddy card with \r as line separator?
     $vcard =~ tr/\r/\n/;
   }
