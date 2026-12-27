@@ -145,6 +145,8 @@ static void _arena_free(struct vparse_state *state)
 #define MAKE(X, Y) do { if (!((X) = _arena_zalloc(state, sizeof(struct Y)))) return PE_NOMEM; } while (0)
 #define PUTC(C) do { if (buf_putc(&state->buf, (C))) return PE_NOMEM; } while (0)
 #define DUP(X, E) do { if (!((X) = (E))) return PE_NOMEM; } while (0)
+/* the buffer as a name: lower-cased, and of a length a hash key can have */
+#define TAKENAME(X) do { if (state->buf.len > VPARSE_MAX_NAME) return PE_NAME_TOO_LONG; DUP((X), _buf_take(state, 1)); } while (0)
 #define INC(I) state->p += I
 
 /* RUNS: in each kind of token most characters need no more than copying.
@@ -290,7 +292,7 @@ static int _parse_param_key(struct vparse_state *state, int *haseq)
     while (*state->p) {
         switch (*state->p) {
         case '=':
-            DUP(state->param->name, _buf_take(state, 1));
+            TAKENAME(state->param->name);
             *haseq = 1;
             INC(1);
             return 0;
@@ -298,7 +300,7 @@ static int _parse_param_key(struct vparse_state *state, int *haseq)
         case ';': /* vcard 2.1 parameter with no value */
         case ':':
             if (state->barekeys) {
-                DUP(state->param->name, _buf_take(state, 1));
+                TAKENAME(state->param->name);
             }
             else {
                 DUP(state->param->name, _arena_strndup(state, "type", 4));
@@ -497,19 +499,19 @@ static int _parse_entry_key(struct vparse_state *state)
     while (*state->p) {
         switch (*state->p) {
         case ':':
-            DUP(state->entry->name, _buf_take(state, 1));
+            TAKENAME(state->entry->name);
             INC(1);
             return 0;
 
         case ';':
-            DUP(state->entry->name, _buf_take(state, 1));
+            TAKENAME(state->entry->name);
             INC(1);
             return _parse_entry_params(state);
 
         case '.':
             if (state->entry->group)
                 return PE_ENTRY_MULTIGROUP;
-            DUP(state->entry->group, _buf_take(state, 1));
+            TAKENAME(state->entry->group);
             INC(1);
             break;
 
@@ -819,8 +821,8 @@ void vparse_free(struct vparse_state *state)
 
 void vparse_fillpos(struct vparse_state *state, struct vparse_errorpos *pos)
 {
-    int l = 1;
-    int c = 0;
+    size_t l = 1;
+    size_t c = 0;
     const char *p;
 
     memset(pos, 0, sizeof(struct vparse_errorpos));
@@ -879,6 +881,8 @@ const char *vparse_errstr(int err)
         return "Components nested too deep";
     case PE_BEGIN_GROUP:
         return "Group on BEGIN or END field";
+    case PE_NAME_TOO_LONG:
+        return "Name too long";
     case PE_NOMEM:
         return "Out of memory";
     }

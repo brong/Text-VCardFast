@@ -30,7 +30,7 @@ our @EXPORT = qw(
 	hash2vcard
 );
 
-our $VERSION = '0.15';
+our $VERSION = '0.16';
 
 require XSLoader;
 XSLoader::load('Text::VCardFast', $VERSION);
@@ -410,9 +410,10 @@ sub hash2vcardlines_pp {
       my $Group = $_->{group};
 
       # a BEGIN or END line marks a component, so such a property would
-      # read back as one (or, in a group, not at all)
+      # read back as one (or, in a group, not at all).  Checked on the
+      # name as written: without its control characters.
       croak "hash2vcard: property name " . _show($LName) . " can't be written: BEGIN and END mark components"
-        if _lc($LName // '') =~ /\A(?:begin|end)\z/;
+        if _lc(_drop_ctl($LName // '')) =~ /\A(?:begin|end)\z/;
 
       # rfc6350 3.3 - it is RECOMMENDED that property and parameter names be upper-case on output.
       my $Line = _has_group($_)
@@ -511,12 +512,16 @@ sub _write_name {
   croak "hash2vcard: $What " . _show($Name) . " can't be written: it holds a character that ends it"
     if $Name =~ $Ends;
   # the first thing on a line can't start with whitespace, or the line
-  # would read as folded into the one before
+  # would read as folded into the one before.  Checked on the name as
+  # written: dropping a control character can leave whitespace first.
+  my $N = _drop_ctl($Name);
   croak "hash2vcard: $What " . _show($Name) . " can't be written: it starts with whitespace"
-    if $First and $Name =~ /^[ \t]/;
-  (my $N = $Name) =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
+    if $First and $N =~ /^[ \t]/;
   return _uc($N);
 }
+
+# without the control characters that are never written (all but TAB and LF)
+sub _drop_ctl { (my $s = shift) =~ tr/\x00-\x08\x0b-\x1f\x7f//d; return $s }
 
 # ASCII-only uppercasing, the inverse of _lc: uc would turn a name like
 # "straße" into "STRASSE", which reads back as "strasse"
@@ -790,7 +795,8 @@ Wikipedia:
   name would end early and inject what follows it.  It also croaks on a
   property named BEGIN or END (in any case), which would read back as
   the start or end of a component.  Other control
-  characters (and DEL) are dropped from names and values; TAB is kept,
+  characters (and DEL) are dropped from names and values (and a name is
+  checked as it is without them); TAB is kept,
   and LF in a value is written as \n.  A parameter value of undef is
   written as a bare parameter (;HOME), as barekeys reads it.
   Parameters are written TYPE first, then PREF, then the rest in
