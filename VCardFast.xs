@@ -132,7 +132,10 @@ static void _die_error(pTHX_ struct vparse_state *state, int err)
     /* everything points into src now */
     vparse_free(state);
 
-    if (pos.startpos <= 60) {
+    /* each form quotes a bounded amount of the input: the item an error
+     * is in can be as long as the input itself (a whole card, for a
+     * mismatched END), and the message is logged */
+    if (pos.startpos <= 60 && pos.errorpos - pos.startpos <= 120) {
         int len = pos.errorpos - pos.startpos;
         croak("error %s at line %d char %d: %.*s ---> %.*s <---",
           vparse_errstr(err), pos.errorline, pos.errorchar,
