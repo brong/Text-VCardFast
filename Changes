@@ -16,6 +16,8 @@ Revision history for Perl extension Text::VCardFast.
 	  (then its first and last 20).  It quoted all of an item starting
 	  in the first 60 octets, so a mismatched END on a 1 MB first card
 	  made a 1 MB message.
+	- fix: vcard2hash crashed on Windows when given multival or
+	  multiparam
 
 0.15  2026-12-07
 	- fix: vcard2hash could read past the end of its input, and crash,

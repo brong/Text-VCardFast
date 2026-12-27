@@ -111,6 +111,10 @@ struct vparse_errorpos {
 
 extern int vparse_parse(struct vparse_state *state, int only_one);
 extern void vparse_free(struct vparse_state *state);
+/* Adds a copy of s to a multival or multiparam list, at *tailp; non-zero if
+ * out of memory.  The XS must not allocate these itself: on Windows XSUB.h
+ * makes its malloc Perl's own, and free() here would corrupt the heap. */
+extern int vparse_add_list(struct vparse_list ***tailp, const char *s);
 /* frees a multival or multiparam list (vparse_free frees the state's) */
 extern void vparse_free_list(struct vparse_list *list);
 extern void vparse_fillpos(struct vparse_state *state, struct vparse_errorpos *pos);

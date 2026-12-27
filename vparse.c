@@ -797,6 +797,21 @@ int vparse_parse(struct vparse_state *state, int only_one)
     return _parse_vcard(state, state->card, only_one, 0);
 }
 
+int vparse_add_list(struct vparse_list ***tailp, const char *s)
+{
+    size_t size = strlen(s) + 1;
+    struct vparse_list *item = calloc(1, sizeof(struct vparse_list));
+    if (!item)
+        return -1;
+    **tailp = item;
+    *tailp = &item->next;
+    item->s = malloc(size); /* C99 has no strdup */
+    if (!item->s)
+        return -1;
+    memcpy(item->s, s, size);
+    return 0;
+}
+
 void vparse_free_list(struct vparse_list *list)
 {
     struct vparse_list *next;

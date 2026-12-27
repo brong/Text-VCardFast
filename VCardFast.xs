@@ -170,13 +170,7 @@ static int _get_keys(pTHX_ SV **key, struct vparse_list **out)
             val = av_fetch(av, len, 0);
             /* av_fetch gives NULL for a hole in a sparse array */
             if (val && SvOK(*val) && SvPOK(*val)) {
-                struct vparse_list *item = calloc(1, sizeof(struct vparse_list));
-                if (!item)
-                    return -1;
-                *valp = item;
-                valp = &item->next;
-                item->s = strdup(SvPV_nolen(*val));
-                if (!item->s)
+                if (vparse_add_list(&valp, SvPV_nolen(*val)))
                     return -1;
             }
         }
