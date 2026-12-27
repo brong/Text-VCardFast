@@ -607,13 +607,13 @@ sub _foldpoint {
   my $Window = substr($$Ref, $Pos, $Max + 1);
 
   # no escape in reach, so no escape to split: as much as fits, or a
-  # space past 60, backing off at most three octets so as not to split a
-  # UTF-8 character
+  # space past 60, backing off at most 12 octets so as not to split a
+  # UTF-8 character (perl's own, past U+10FFFF, are up to 13 octets)
   if ($Window !~ /\\/) {
     return $Left if $Left <= $Max;
     return length $1 if $Window =~ /^(.{60,$Max})(?<![ \t])(?=[ \t])/s;
     my $End = $Max;
-    $End-- while $Max - $End < 3 and substr($Window, $End, 1) =~ /[\x80-\xbf]/;
+    $End-- while $Max - $End < 12 and substr($Window, $End, 1) =~ /[\x80-\xbf]/;
     return substr($Window, $End, 1) =~ /[\x80-\xbf]/ ? $Max : $End;
   }
 
@@ -634,7 +634,7 @@ sub _foldpoint {
   $Fit =~ /^((?:[^\\]|\\.)*)/s;
   my $Any = length $1;
   my $End = $Any;
-  for (1 .. 3) {
+  for (1 .. 12) {
     last if substr($$Ref, $Pos + $End, 1) !~ /[\x80-\xbf]/;
     $End--;
     # off the second half of an escape too

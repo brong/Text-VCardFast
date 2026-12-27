@@ -152,6 +152,11 @@ for my $octets (0, 1) {
     utf8_chars  => do { my $v = "\x{e9}t\x{e9} \x{263a}" x 60; $v },
     utf8_bytes  => do { my $v = "\x{e9}t\x{e9} \x{263a}" x 60; utf8::encode($v); $v },
     cont_bytes  => "\x80" x 500,
+    # past U+10FFFF perl's characters are up to 13 octets
+    octets_5    => "\x{200005}" x 40,
+    octets_5_escapes => "\x{200005}," x 40,
+    octets_13   => chr(~0 >> 1) x 40,
+    octets_13_escapes => join(",", (chr(~0 >> 1)) x 40),
   );
   for my $name (sort keys %values) {
     my $v = $values{$name};
