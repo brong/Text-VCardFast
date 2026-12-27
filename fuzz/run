@@ -13,9 +13,14 @@ for f in t/cases/*.vcf; do
   done
 done
 
-${CC:-clang} -g -O1 -std=c99 -D_POSIX_C_SOURCE=200809L -I. -DARENA_MIN=1 -DARENA_MAX=1 \
-  -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
-  fuzz/vparse_fuzz.c vparse.c -o "$out/vparse_fuzz"
+# half the time with each allocation in a chunk of its own, where ASan sees
+# an overflow of any of them, and half with the arena as it is shipped
+time=$(( (${1:-60} + 1) / 2 ))
+for arena in "-DARENA_MIN=1 -DARENA_MAX=1" ""; do
+  ${CC:-clang} -g -O1 -std=c99 -D_POSIX_C_SOURCE=200809L -I. $arena \
+    -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
+    fuzz/vparse_fuzz.c vparse.c -o "$out/vparse_fuzz"
 
-"$out/vparse_fuzz" -max_total_time="${1:-60}" -fork="${2:-1}" -max_len=4096 -timeout=10 \
-  -dict=fuzz/vcard.dict -artifact_prefix="$out/" "$out/corpus" "$out/seeds"
+  "$out/vparse_fuzz" -max_total_time="$time" -fork="${2:-1}" -max_len=4096 -timeout=10 \
+    -dict=fuzz/vcard.dict -artifact_prefix="$out/" "$out/corpus" "$out/seeds"
+done
