@@ -69,6 +69,11 @@ for my $pv ("foo\\", "C:\\dir\\file", "a\\\"b", "\\", "\\\\", "x\;y", "^", "a^'b
     'param name with eq'   => { name => 'note', params => { 'x=a' => ['b'] }, value => 'v' },
     'param name with semi' => { name => 'note', params => { 'x;a' => ['b'] }, value => 'v' },
     'param name with colon'=> { name => 'note', params => { 'x:a' => ['b'] }, value => 'v' },
+    'name with quote'      => { name => 'x"', value => 'v' },
+    'name with backslash'  => { name => 'x\\', value => 'a:b' },
+    'group with quote'     => { name => 'tel', group => 'g"', value => 'v' },
+    'param name with quote'=> { name => 'attach', params => { 'x"' => ['a;VALUE=BINARY;Y='] }, value => '":AAAA' },
+    'param name with backslash' => { name => 'note', params => { 'x\\' => ['b'] }, value => 'v' },
     'param name with CR'   => { name => 'note', params => { "x\ra" => ['b'] }, value => 'v' },
   );
   for my $name (sort keys %refuse) {
@@ -103,13 +108,12 @@ for my $pv ("foo\\", "C:\\dir\\file", "a\\\"b", "\\", "\\\\", "x\;y", "^", "a^'b
 # Folding: no line over 75 octets, no continuation where there was none,
 # never ending a line inside an escape, and always reading back.
 {
-  # a name the parser accepts but folding could not break: the first line
-  # came out indented, and read back as part of the property before
-  my $in = "BEGIN:VCARD\r\nVERSION:3.0\r\n" . ("\\" x 76) . "Z:x\r\nEND:VCARD\r\n";
+  # a name too long for one line: it is folded, and stays its own property
+  my $in = "BEGIN:VCARD\r\nVERSION:3.0\r\n" . ("Y" x 76) . "Z:x\r\nEND:VCARD\r\n";
   my $text = hash2vcard(vcard2hash($in));
   my $back = vcard2hash($text)->{objects}[0]{properties};
-  is($back->{version}[0]{value}, '3.0', 'unbreakable name: VERSION unchanged') or diag $text;
-  is(scalar(keys %$back), 2, 'unbreakable name: still two properties');
+  is($back->{version}[0]{value}, '3.0', 'long name: VERSION unchanged') or diag $text;
+  is(scalar(keys %$back), 2, 'long name: still two properties');
 
   my %values = (
     ascii       => 'word ' x 100,

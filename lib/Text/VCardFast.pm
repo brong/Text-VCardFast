@@ -518,6 +518,10 @@ sub _write_name {
   my ($What, $Name, $Ends, $First) = @_;
   croak "hash2vcard: $What " . _show($Name) . " can't be written: it holds a character that ends it"
     if $Name =~ $Ends;
+  # RFC 6350 allows neither in a name.  Other parsers pair quotes across the
+  # whole line, so one here moves where they see the parameters end.
+  croak "hash2vcard: $What " . _show($Name) . " can't be written: it holds a quote or a backslash"
+    if $Name =~ /["\\]/;
   # the first thing on a line can't start with whitespace, or the line
   # would read as folded into the one before.  Checked on the name as
   # written: dropping a control character can leave whitespace first.
@@ -807,7 +811,9 @@ Wikipedia:
   hash2vcard croaks if a property name or group contains CR, LF, ':', ';'
   or '.', if a parameter name contains CR, LF, '=', ';' or ':', or if the
   name that starts a line begins with a space or tab: written out, such a
-  name would end early and inject what follows it.  It also croaks on a
+  name would end early and inject what follows it.  It croaks on a '"' or
+  '\' in any name, because other parsers disagree on where such a name
+  ends.  It also croaks on a
   property named BEGIN or END (in any case), which would read back as
   the start or end of a component.  Other control
   characters (and DEL) are dropped from names and values (and a name is
