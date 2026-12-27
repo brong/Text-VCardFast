@@ -289,4 +289,32 @@ for my $n (("\x01" x 100_000) . "END", "\x01 " . ("a" x 100_000), ("a" x 100_000
   is_deeply($got->[0]{values}, ['p;a', 'b'], 'proto_strip on values: on the first') or diag $text;
 }
 
+# A reference where a string belongs would be written as its address.
+{
+  my %refuse = (
+    'parameter value' => { name => 'x', params => { p => [{}] }, value => 'v' },
+    'binary values'   => { name => 'x', binary => 1, values => ['a', 'b'] },
+    'binary value'    => { name => 'x', binary => 1, value => {} },
+    'value in a ref'  => { name => 'x', values => [\{}] },
+    'proto_strip'     => { name => 'x', value => 'v', proto_strip => {} },
+    'group'           => { name => 'x', group => {}, value => 'v' },
+  );
+  for my $what (sort keys %refuse) {
+    my $text = eval { hash2vcard(card($refuse{$what})) };
+    is($text, undef, "reference as $what: refused");
+    like($@, qr/can't be written: it is a reference/, '... says why');
+    unlike($@, qr/0x/, '... without its address');
+  }
+  ok(!eval { hash2vcard({ objects => [ { type => [], properties => {} } ] }); 1 }, 'reference as card type: refused');
+
+  {
+    package Stringy;
+    use overload '""' => sub { ${$_[0]} }, fallback => 1;
+  }
+  my $s = 'text';
+  my $o = bless \$s, 'Stringy';
+  my $text = hash2vcard(card({ name => 'x', group => $o, params => { p => [$o] }, value => 'v' }));
+  like($text, qr/^TEXT\.X;P=text:v$/m, 'object with a string form: written as that') or diag $text;
+}
+
 done_testing;

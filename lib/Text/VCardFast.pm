@@ -6,6 +6,7 @@ use warnings;
 use Carp qw(croak);
 use Scalar::Util qw(looks_like_number);
 use MIME::Base64 qw(encode_base64);
+use overload ();
 
 require Exporter;
 
@@ -449,7 +450,7 @@ sub hash2vcardlines_pp {
             $Line .= ";" . $PName;
             next;
           }
-          my $PV = $_; # Modify copy
+          my $PV = ref $_ ? _string('parameter value', $_) : $_; # Modify copy
           # no control characters but TAB and LF (escaped below): other
           # parsers end a line at a bare CR, VT, FF...
           $PV = _clean($PV);
@@ -468,14 +469,14 @@ sub hash2vcardlines_pp {
       my $Value = $_->{values} || $_->{value};
 
       if ($_->{binary}) {
-        $Value = encode_base64($Value, '');
+        $Value = encode_base64(_string('binary value', $Value), '');
 
       } else {
-        my @Values = map { my $V = ref($_) ? $$_ : $_; $V // '' } ref $Value ? @$Value : $Value;
+        my @Values = map { my $V = ref($_) ? _string('value', $$_) : $_; $V // '' } ref $Value ? @$Value : $Value;
 
         # a prefix the caller cut off the value (a URI scheme, say) goes
         # back on before escaping, so it is written as part of the value
-        my $ProtoStrip = $_->{proto_strip};
+        my $ProtoStrip = _string('proto_strip', $_->{proto_strip});
         $Values[0] = $ProtoStrip . ($Values[0] // '') if defined $ProtoStrip and length $ProtoStrip;
 
         @Values = map {
@@ -515,6 +516,15 @@ sub hash2vcardlines_pp {
   return @Lines;
 }
 
+# $V, unless it is a reference with no string form of its own: that would be
+# written as its address in memory
+sub _string {
+  my ($What, $V) = @_;
+  croak "hash2vcard: $What can't be written: it is a reference"
+    if ref $V and !overload::Overloaded($V);
+  return $V;
+}
+
 sub _has_group { defined $_[0]{group} && length $_[0]{group} }
 
 # A name (of a property, group or parameter) must read back as itself.
@@ -524,6 +534,7 @@ sub _has_group { defined $_[0]{group} && length $_[0]{group} }
 # characters are dropped, as in values.
 sub _write_name {
   my ($What, $Name, $Ends, $First) = @_;
+  _string($What, $Name) if ref $Name;
   croak "hash2vcard: $What " . _show($Name) . " can't be written: it holds a character that ends it"
     if $Name =~ $Ends;
   # RFC 6350 allows neither in a name.  Other parsers pair quotes across the
@@ -569,7 +580,7 @@ sub _show {
 
 # a value as written: escaped, with no control characters but TAB
 sub _write_value {
-  my $V = shift // '';
+  my $V = _string('card type', shift // '');
   $V =~ s/([\,\;\\])/\\$1/g;
   $V =~ s/\n/\\n/g;
   return _clean($V);
