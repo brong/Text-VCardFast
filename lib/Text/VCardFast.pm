@@ -804,7 +804,9 @@ Wikipedia:
   the start or end of a component.  Other control
   characters (and DEL) are dropped from names and values (and a name is
   checked as it is without them); TAB is kept,
-  and LF in a value is written as \n.  A parameter value of undef is
+  and LF in a value is written as \n.  vcard2hash accepts some names that
+  hash2vcard refuses ("\x01END", say), so call hash2vcard in an eval too if
+  the hash came from untrusted input.  A parameter value of undef is
   written as a bare parameter (;HOME), as barekeys reads it.
   Parameters are written TYPE first, then PREF, then the rest in
   alphabetical order.  Names and the card type are upper-cased as ASCII
