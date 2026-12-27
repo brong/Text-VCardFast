@@ -1,0 +1,21 @@
+#!/bin/sh
+# Fuzz vparse.c with libFuzzer: fuzz/run [seconds] [workers]
+# Needs a clang that has libFuzzer (Apple's doesn't).
+set -e
+cd "$(dirname "$0")/.."
+out=${FUZZ_OUT:-fuzz/out}
+mkdir -p "$out/corpus" "$out/seeds"
+
+# the test cases, each behind a byte that picks the options
+for f in t/cases/*.vcf; do
+  for o in 0 1 6 7; do
+    { printf "\\00$o"; cat "$f"; } > "$out/seeds/$(basename "$f").$o"
+  done
+done
+
+${CC:-clang} -g -O1 -std=c99 -D_POSIX_C_SOURCE=200809L -I. -DARENA_MIN=1 -DARENA_MAX=1 \
+  -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined \
+  fuzz/vparse_fuzz.c vparse.c -o "$out/vparse_fuzz"
+
+"$out/vparse_fuzz" -max_total_time="${1:-60}" -fork="${2:-1}" -max_len=4096 -timeout=10 \
+  -dict=fuzz/vcard.dict -artifact_prefix="$out/" "$out/corpus" "$out/seeds"

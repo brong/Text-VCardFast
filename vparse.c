@@ -62,8 +62,12 @@ struct vparse_chunk {
 
 #define ARENA_ALIGN 16
 #define CHUNK_HEADER ((sizeof(struct vparse_chunk) + ARENA_ALIGN - 1) & ~(size_t)(ARENA_ALIGN - 1))
+/* (with both set to 1 every allocation gets its own chunk, so ASan sees an
+ * overflow of any of them) */
+#ifndef ARENA_MIN
 #define ARENA_MIN 4096
 #define ARENA_MAX (1024 * 1024)
+#endif
 
 /* NULL if out of memory */
 static void *_arena_alloc(struct vparse_state *state, size_t n, size_t align)
