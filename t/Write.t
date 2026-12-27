@@ -164,6 +164,28 @@ for my $n (qw(begin end BEGIN End)) {
   }
 }
 
+# Control characters are dropped from a name as it is written, so it is
+# the name without them that must not be BEGIN or END, nor start with
+# whitespace: "\x01END" read as an ordinary property would be written as
+# the end of its component.
+for my $n ("\x01END", "B\x02EGIN", "e\x7fnd\x1f", "\x01 fn", "\x0b\tfn") {
+  ok(!eval { hash2vcard(card({ name => $n, value => 'VCARD' })); 1 }, "property " . quotemeta($n) . ": refused");
+  like($@, qr/can't be written/, "... says why");
+}
+ok(!eval { hash2vcard(card({ name => 'fn', group => "\x01 item1", value => 'v' })); 1 }, 'group that would start with whitespace: refused');
+{
+  # elsewhere in a name they are just dropped
+  my $text = hash2vcard(card({ name => "f\x01n", group => "item\x021", value => 'v' }));
+  like($text, qr/^ITEM1\.FN:v$/m, 'control characters inside a name: dropped') or diag $text;
+
+  # what the parser reads with them in can't be written back as structure
+  my $in = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:x\n\x01END:VEVENT\n\x01BEGIN:VALARM\n"
+    . "ACTION:EMAIL\n\x01END:VALARM\n\x01BEGIN:VEVENT\nEND:VEVENT\nEND:VCALENDAR\n";
+  my $hash = vcard2hash($in);
+  ok(!$hash->{objects}[0]{objects}[0]{objects}, 'read: no component inside the event');
+  ok(!eval { hash2vcard($hash); 1 }, '... and not written with one');
+}
+
 # Parameters are written in a fixed order, every time: a croak part way
 # through a hash's parameters must not lose any from the next call.
 {
