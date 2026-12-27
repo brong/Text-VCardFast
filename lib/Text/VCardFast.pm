@@ -949,7 +949,7 @@ https://github.com/brong/Text-VCardFast/
 
 =head1 AUTHOR
 
-Bron Gondwana, E<lt>brong@fastmail.fmE<gt>
+Bron Gondwana, E<lt>brong@fastmailteam.comE<gt>
 
 =head1 LICENSE AND COPYRIGHT
 
