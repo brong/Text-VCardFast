@@ -427,16 +427,17 @@ sub hash2vcardlines_pp {
       my $LName = $_->{name};
       my $Group = $_->{group};
 
+      # rfc6350 3.3 - it is RECOMMENDED that property and parameter names be upper-case on output.
+      my $HasGroup = _has_group($_);
+      my $Line = _write_name('property name', $LName, $NameEnds, !$HasGroup);
+
       # a BEGIN or END line marks a component, so such a property would
       # read back as one (or, in a group, not at all).  Checked on the
       # name as written: without its control characters.
       croak "hash2vcard: property name " . _show($LName) . " can't be written: BEGIN and END mark components"
-        if _lc(_clean($LName // '')) =~ /\A(?:begin|end)\z/;
+        if $Line eq 'BEGIN' or $Line eq 'END';
 
-      # rfc6350 3.3 - it is RECOMMENDED that property and parameter names be upper-case on output.
-      my $Line = _has_group($_)
-        ? _write_name('group', $Group, $NameEnds, 1) . "." . _write_name('property name', $LName, $NameEnds)
-        : _write_name('property name', $LName, $NameEnds, 1);
+      $Line = _write_name('group', $Group, $NameEnds, 1) . "." . $Line if $HasGroup;
 
       # in a fixed order (not each: a croak part way through would leave
       # the hash's iterator there, losing parameters from the next call)
@@ -455,7 +456,7 @@ sub hash2vcardlines_pp {
           my $PV = ref $_ ? _string('parameter value', $_) : $_; # Modify copy
           # no control characters but TAB and LF (escaped below): other
           # parsers end a line at a bare CR, VT, FF...
-          $PV = _clean($PV);
+          $PV = _clean($PV) if $PV =~ tr/\t\n\x20-\x7e//c;
           # both parsers read a backslash in a parameter value as an
           # escape, so a bare one would eat the next character (a closing
           # quote, say, moving where the value starts)
@@ -502,7 +503,7 @@ sub hash2vcardlines_pp {
 
         # no control characters but TAB (LF is escaped above): other
         # parsers end a line at a bare CR, VT, FF...
-        $Value = _clean($Value);
+        $Value = _clean($Value) if $Value =~ tr/\t\n\x20-\x7e//c;
       }
 
       $Line .= $Value;
@@ -537,6 +538,8 @@ sub _has_group { defined $_[0]{group} && length $_[0]{group} }
 sub _write_name {
   my ($What, $Name, $Ends, $First) = @_;
   _string($What, $Name) if ref $Name;
+  # the usual name, which passes every check below
+  return _uc($Name) if $Name =~ /\A[A-Za-z0-9-]+\z/;
   croak "hash2vcard: $What " . _show($Name) . " can't be written: it holds a character that ends it"
     if $Name =~ $Ends;
   # RFC 6350 allows neither in a name.  Other parsers pair quotes across the
