@@ -420,7 +420,7 @@ sub hash2vcardlines_pp {
       # read back as one (or, in a group, not at all).  Checked on the
       # name as written: without its control characters.
       croak "hash2vcard: property name " . _show($LName) . " can't be written: BEGIN and END mark components"
-        if _lc(_drop_ctl($LName // '')) =~ /\A(?:begin|end)\z/;
+        if _lc(_clean($LName // '')) =~ /\A(?:begin|end)\z/;
 
       # rfc6350 3.3 - it is RECOMMENDED that property and parameter names be upper-case on output.
       my $Line = _has_group($_)
@@ -444,7 +444,7 @@ sub hash2vcardlines_pp {
           my $PV = $_; # Modify copy
           # no control characters but TAB and LF (escaped below): other
           # parsers end a line at a bare CR, VT, FF...
-          $PV =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
+          $PV = _clean($PV);
           # both parsers read a backslash in a parameter value as an
           # escape, so a bare one would eat the next character (a closing
           # quote, say, moving where the value starts)
@@ -491,7 +491,7 @@ sub hash2vcardlines_pp {
 
         # no control characters but TAB (LF is escaped above): other
         # parsers end a line at a bare CR, VT, FF...
-        $Value =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
+        $Value = _clean($Value);
       }
 
       $Line .= $Value;
@@ -525,14 +525,27 @@ sub _write_name {
   # the first thing on a line can't start with whitespace, or the line
   # would read as folded into the one before.  Checked on the name as
   # written: dropping a control character can leave whitespace first.
-  my $N = _drop_ctl($Name);
+  my $N = _clean($Name);
   croak "hash2vcard: $What " . _show($Name) . " can't be written: it starts with whitespace"
     if $First and $N =~ /^[ \t]/;
   return _uc($N);
 }
 
-# without the control characters that are never written (all but TAB and LF)
-sub _drop_ctl { (my $s = shift) =~ tr/\x00-\x08\x0b-\x1f\x7f//d; return $s }
+# Without the control characters that are never written (all but TAB and
+# LF), and with a space for each NEL, LINE SEPARATOR and PARAGRAPH
+# SEPARATOR, where a Unicode-aware reader would end the line.  A space, not
+# nothing: in broken UTF-8, dropping one could join up another.
+sub _clean {
+  my $s = shift;
+  $s =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
+  if (utf8::is_utf8($s)) {
+    $s =~ tr/\x{85}\x{2028}\x{2029}/ /;
+  }
+  else {
+    $s =~ s/\xc2\x85|\xe2\x80[\xa8\xa9]/ /g;
+  }
+  return $s;
+}
 
 # ASCII-only uppercasing, the inverse of _lc: uc would turn a name like
 # "straße" into "STRASSE", which reads back as "strasse"
@@ -552,8 +565,7 @@ sub _write_value {
   my $V = shift // '';
   $V =~ s/([\,\;\\])/\\$1/g;
   $V =~ s/\n/\\n/g;
-  $V =~ tr/\x00-\x08\x0b-\x1f\x7f//d;
-  return $V;
+  return _clean($V);
 }
 
 # Fold a line (RFC 6350 3.2): no line over 75 octets, the leading space
@@ -805,8 +817,9 @@ Wikipedia:
   are generated in UPPERCASE in the card, for maximum compatibility with
   other implementations.
 
-  The output reads back as what was given, whatever the values hold
-  (but a comma in a parameter value is written as it is, so reading back
+  The output reads back as what was given, whatever the values hold,
+  apart from the control characters and line separators described below
+  (and a comma in a parameter value is written as it is, so reading back
   with that parameter in multiparam splits the value there).
   hash2vcard croaks if a property name or group contains CR, LF, ':', ';'
   or '.', if a parameter name contains CR, LF, '=', ';' or ':', or if the
@@ -818,7 +831,9 @@ Wikipedia:
   the start or end of a component.  Other control
   characters (and DEL) are dropped from names and values (and a name is
   checked as it is without them); TAB is kept,
-  and LF in a value is written as \n.  vcard2hash accepts some names that
+  and LF in a value is written as \n.  U+0085, U+2028 and U+2029, which
+  some readers take as the end of a line, are each written as a space (a
+  byte string is read as UTF-8 to find them).  vcard2hash accepts some names that
   hash2vcard refuses ("\x01END", say), so call hash2vcard in an eval too if
   the hash came from untrusted input.  A parameter value of undef is
   written as a bare parameter (;HOME), as barekeys reads it.

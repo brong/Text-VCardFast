@@ -52,6 +52,34 @@ for my $pv ("foo\\", "C:\\dir\\file", "a\\\"b", "\\", "\\\\", "x\;y", "^", "a^'b
   is_deeply($got->[0]{params}{'x-a'}, [$clean], 'parameter: controls dropped, tab and newline kept');
 }
 
+# Unicode-aware readers also end a line at NEL, LINE SEPARATOR and
+# PARAGRAPH SEPARATOR: each is written as a space, in characters and in
+# UTF-8 octets.
+for my $octets (0, 1) {
+  my $form = $octets ? 'octets' : 'characters';
+  my $as = sub { my $s = shift; utf8::upgrade($s); utf8::encode($s) if $octets; return $s };
+  my $evil = $as->("a\x{85}X:1\x{2028}Y:2\x{2029}\x{e9}\x{2026}");
+  my $clean = $as->("a X:1 Y:2 \x{e9}\x{2026}");
+  my $prop = { name => 'n', group => $as->("g\x{2028}h"), params => { $as->("p\x{85}q") => [$evil] }, values => [$evil, 'b'] };
+  my $text = hash2vcard({ objects => [ { type => $evil, properties => { n => [$prop] } } ] });
+  my $chars = $text;
+  utf8::decode($chars) if $octets;
+  unlike($chars, qr/[\x{85}\x{2028}\x{2029}]/, "$form: no line separator written");
+  my $card = vcard2hash($text, multival => ['n'])->{objects}[0];
+  my $got = $card->{properties}{n}[0];
+  is_deeply($got->{values}, [$clean, 'b'], "$form: spaces in a value");
+  is_deeply($got->{params}, { 'p q' => [$clean] }, "$form: spaces in a parameter and its name");
+  is($got->{group}, 'g h', "$form: space in a group");
+  (my $type = $clean) =~ tr/A-Z/a-z/;
+  is($card->{type}, $type, "$form: spaces in the card type");
+  ok(!eval { hash2vcard(card({ name => $as->("\x{2028}fn"), value => 'v' })); 1 }, "$form: name that would start with a space: refused");
+}
+{
+  # taking out what is between them must not leave a separator behind
+  my $text = hash2vcard(card({ name => 'note', value => "a\xc2\x01\x85b\xc2\xc2\x85\x85c\xe2\x80\xe2\x80\xa8\xa8d" }));
+  unlike($text, qr/\xc2\x85|\xe2\x80[\xa8\xa9]/, 'broken UTF-8: no separator put together');
+}
+
 # Names come from callers, not only from the parser.  One holding the
 # characters that end it could inject a parameter, a value or a whole
 # property, so it is refused; other control characters are dropped, as
