@@ -164,7 +164,7 @@ static int _get_keys(pTHX_ SV **key, struct vparse_list **out)
 
     if (SvROK(*key) && SvTYPE(SvRV(*key)) == SVt_PVAV) {
         AV *av = (AV *) SvRV( *key );
-        I32 len = 0, avlen = av_len(av) + 1;
+        SSize_t len = 0, avlen = av_len(av) + 1;
         SV **val;
         for (len = 0; len < avlen; len++) {
             val = av_fetch(av, len, 0);
