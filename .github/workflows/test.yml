@@ -1,0 +1,35 @@
+name: test
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # the test cases must keep the line endings they were committed with
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cpanminus libperl-dev libjson-xs-perl libfile-map-perl
+      - if: runner.os == 'macOS'
+        run: brew install perl cpanminus && cpanm --notest JSON::XS File::Map
+      # Strawberry Perl, whose make is gmake
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          set PATH=C:\Strawberry\c\bin;C:\Strawberry\perl\site\bin;C:\Strawberry\perl\bin;%PATH%
+          perl -v
+          perl Makefile.PL && gmake && gmake test
+      - if: runner.os != 'Windows'
+        run: |
+          perl -v
+          perl Makefile.PL
+          make
+          make test
