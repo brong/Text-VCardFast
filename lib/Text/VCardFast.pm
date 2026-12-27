@@ -177,8 +177,8 @@ sub _pp_parse {
     }
 
     if ($Name eq 'begin' or $Name eq 'end') {
-      die "Params on BEGIN field: $line\n" if $Prop->{params} or $Prop->{values};
-      die "Group on BEGIN or END field: $line\n" if exists $Prop->{group};
+      _pp_die('Params on BEGIN field', $line) if $Prop->{params} or $Prop->{values};
+      _pp_die('Group on BEGIN or END field', $line) if exists $Prop->{group};
       if ($Name eq 'begin') {
         die "Components nested too deep (more than $MaxDepth)\n"
           if @Path >= $MaxDepth;
@@ -188,7 +188,7 @@ sub _pp_parse {
         $Current = $Card;
       }
       else {
-        die "Closed a different card name than opened: $line\n"
+        _pp_die('Closed a different card name than opened', $line)
           unless @Path and _lc($Prop->{value}) eq $Current->{type};
         $Current = pop @Path;
         return $Top if $args->{only_one} and not @Path;
@@ -205,10 +205,17 @@ sub _pp_parse {
   return $Top;
 }
 
+# quotes at most the first 120 characters of the line
+sub _pp_die {
+  my ($reason, $line) = @_;
+  $line = substr($line, 0, 120) . '...' if length $line > 120;
+  die "$reason: $line\n";
+}
+
 # one escaped character, after a backslash
 sub _pp_unescape {
   my ($c, $line) = @_;
-  die "EOF after backslash: $line\n" if $c eq '';
+  _pp_die('EOF after backslash', $line) if $c eq '';
   return ($c eq 'n' or $c eq 'N') ? "\n" : $c;
 }
 
@@ -225,11 +232,11 @@ sub _pp_property {
 
   # 5.8.2 - '[group "."] name *(";" param) ":" value'
   $line =~ /\G([^;:]*)([;:])/gc
-    or die "End of line while parsing entry name: $line\n";
+    or _pp_die('End of line while parsing entry name', $line);
   my ($Key, $Sep) = ($1, $2);
   if ($Key =~ /^([^.]*)\.(.*)$/s) {
     my ($Group, $Rest) = ($1, $2);
-    die "Multiple group levels in property name: $line\n" if $Rest =~ /\./;
+    _pp_die('Multiple group levels in property name', $line) if $Rest =~ /\./;
     $Prop{group} = _lc($Group);
     $Key = $Rest;
   }
@@ -240,7 +247,7 @@ sub _pp_property {
     PARAM: while (1) {
       $line =~ /\G([^=;:]*)([=;:]?)/gc;
       my ($PKey, $PSep) = ($1, $2);
-      die "End of line while parsing parameter key: $line\n" if $PSep eq '';
+      _pp_die('End of line while parsing parameter key', $line) if $PSep eq '';
       my ($PName, $PValue, $HasEq);
       if ($PSep eq '=') {
         $PName = _lc($PKey);
@@ -276,7 +283,7 @@ sub _pp_property {
               ($Buf, $PValue) = ('', undef);
             }
             elsif ($Multi ? $line =~ /\G([^"\\^,]+)/gc : $line =~ /\G([^"\\^]+)/gc) { $Buf .= $1 }
-            else { die "End of line while parsing quoted value: $line\n" }
+            else { _pp_die('End of line while parsing quoted value', $line) }
           }
         }
         elsif ($line =~ /\G([:;])/gc) {
@@ -293,7 +300,7 @@ sub _pp_property {
           $Buf .= $1;
         }
         else {
-          die "End of line while parsing parameter value: $line\n";
+          _pp_die('End of line while parsing parameter value', $line);
         }
       }
     }
@@ -324,7 +331,7 @@ sub _pp_property {
   # a single value unescapes in one pass (a lone backslash at the end
   # escapes nothing, which is an error)
   if (!$Multi) {
-    die "EOF after backslash: $line\n" if $Rest =~ /(?<!\\)(?:\\\\)*\\\z/;
+    _pp_die('EOF after backslash', $line) if $Rest =~ /(?<!\\)(?:\\\\)*\\\z/;
     $Rest =~ s/\\(.)/($1 eq 'n' or $1 eq 'N') ? "\n" : $1/ges;
     $Prop{value} = $Rest;
     return \%Prop;
@@ -333,7 +340,7 @@ sub _pp_property {
   my @Values = ('');
   while ($line =~ /\G(?:\\(.?)|(;)|([^\\;]+))/gcs) {
     if (defined $1) {
-      die "EOF after backslash: $line\n" if $1 eq '';
+      _pp_die('EOF after backslash', $line) if $1 eq '';
       $Values[-1] .= ($1 eq 'n' or $1 eq 'N') ? "\n" : $1;
     }
     elsif (defined $2) { push @Values, '' }
@@ -765,7 +772,8 @@ Wikipedia:
 
   On malformed input vcard2hash dies, so call it in an eval.
   vcard2hash_c dies with "error <reason> at line N char M: <context>",
-  vcard2hash_pp with "<reason>: <line>"; the reasons are the same.
+  vcard2hash_pp with "<reason>: <line>"; the reasons are the same.  Both
+  quote only part of a long line.
 
   vcard2hash is vcard2hash_c.  vcard2hash_pp takes the same options and
   reads the same grammar, giving the same result (t/Consistency.t checks

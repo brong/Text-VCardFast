@@ -17,6 +17,7 @@ Revision history for Perl extension Text::VCardFast.
 	  in the first 60 octets, so a mismatched END on a 1 MB first card
 	  made a 1 MB message.
 	- a hash2vcard error quotes at most 60 characters of a name
+	- a vcard2hash_pp error quotes at most 120 characters of a line
 	- fix: vcard2hash crashed on Windows when given multival or
 	  multiparam
 

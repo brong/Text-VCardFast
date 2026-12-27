@@ -8,7 +8,7 @@
 use strict;
 use warnings;
 
-use Test::More tests => 41;
+use Test::More tests => 77;
 BEGIN { use_ok('Text::VCardFast') };
 
 # http://en.wikipedia.org/wiki/VCard
@@ -51,5 +51,26 @@ for my $size (10, 100, 121, 1000, 1_000_000) {
         ok(!eval { Text::VCardFast::vcard2hash($card); 1 }, "mismatched END after $size octets: refused");
         like($@, qr/Closed a different card name than opened at line \d+ char 0: /, "... with the reason and position");
         cmp_ok(length $@, '<', 400, "... in a short message") or diag length $@;
+    }
+}
+
+# Whatever the error, both parsers quote a bounded amount of a long line.
+my $long = "x" x 100_000;
+my @long = (
+    "$long",
+    "a.b.$long:v",
+    "a;$long",
+    "a;b=$long",
+    "a;b=\"$long",
+    "a:$long\\",
+    "BEGIN;b=$long:v",
+    "g.BEGIN:$long",
+    "END:$long",
+);
+for my $line (@long) {
+    for my $parser (qw(vcard2hash_c vcard2hash_pp)) {
+        my $name = "$parser: " . substr($line, 0, 10);
+        ok(!eval { Text::VCardFast->can($parser)->("BEGIN:VCARD\n$line\nEND:VCARD\n"); 1 }, "$name: refused");
+        cmp_ok(length $@, '<', 400, "$name: short message");
     }
 }
