@@ -52,4 +52,52 @@ for my $opt (qw(only_one barekeys)) {
   is($got && $got->{objects}[0]{type}, 'b', "$opt changes the input: the new input is read") or diag $@;
 }
 
+# A name in multival or multiparam is compared as a string, however perl
+# stores it, and wherever it comes from.
+{
+  package TiedList;
+  require Tie::Array;
+  our @ISA = 'Tie::StdArray';
+}
+{
+  package Stringy;
+  use overload '""' => sub { ${$_[0]} }, fallback => 1;
+}
+for my $impl (qw(vcard2hash_c vcard2hash_pp)) {
+  my $parse = Text::VCardFast->can($impl);
+  my $latin1 = "caf\xe9";
+  my $flagged = $latin1;
+  utf8::upgrade($flagged);
+  my $octets = $latin1;
+  utf8::encode($octets);
+  my %in = (
+    characters => ["BEGIN:V\nCAF\xe9;CAF\xe9=c,d:a;b\nEND:V\n", $latin1],
+    octets     => ["BEGIN:V\nCAF\xc3\xa9;CAF\xc3\xa9=c,d:a;b\nEND:V\n", $octets],
+  );
+  utf8::upgrade($in{characters}[0]);
+  for my $form (sort keys %in) {
+    my ($text, $name) = @{$in{$form}};
+    for ([Latin1 => $latin1], ['UTF-8' => $flagged], [octets => $octets], [wide => "\x{263a}"]) {
+      my ($stored, $opt) = @$_;
+      my ($prop) = values %{$parse->($text, multival => [$opt], multiparam => [$opt])->{objects}[0]{properties}};
+      my $split = $opt eq $name;
+      is_deeply([$prop->[0]{values}, $prop->[0]{params}{$name}],
+        [$split ? ['a', 'b'] : undef, $split ? ['c', 'd'] : ['c,d']],
+        "$impl: $form, name as $stored: " . ($split ? 'split' : 'not split'));
+    }
+  }
+
+  tie my @tied, 'TiedList';
+  @tied = ('n');
+  my $n = 'n';
+  for ([tied => \@tied], [object => [bless \$n, 'Stringy']]) {
+    my ($kind, $opt) = @$_;
+    is_deeply($parse->($card, multival => $opt)->{objects}[0]{properties}{n}[0]{values}, ['a', 'b'], "$impl: $kind name used");
+  }
+
+  # the input can be an object too
+  my $text = "BEGIN:V\nFN:\x{263a}\nEND:V\n";
+  is($parse->(bless \$text, 'Stringy')->{objects}[0]{properties}{fn}[0]{value}, "\x{263a}", "$impl: characters from an object");
+}
+
 done_testing;

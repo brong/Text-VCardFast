@@ -172,9 +172,10 @@ static void _die_error(pTHX_ struct vparse_state *state, int err)
           (UV)pos.startline, (UV)pos.startchar);
 }
 
-/* copies the strings in an array ref option into *out; returns non-zero
- * if out of memory, with what was copied so far in *out to be freed */
-static int _get_keys(pTHX_ SV **key, struct vparse_list **out)
+/* copies the strings in an array ref option into *out, encoded as the input
+ * is, to compare with its names; returns non-zero if out of memory, with
+ * what was copied so far in *out to be freed */
+static int _get_keys(pTHX_ SV **key, struct vparse_list **out, int is_utf8)
 {
     struct vparse_list **valp = out;
 
@@ -185,8 +186,20 @@ static int _get_keys(pTHX_ SV **key, struct vparse_list **out)
         for (len = 0; len < avlen; len++) {
             val = av_fetch(av, len, 0);
             /* av_fetch gives NULL for a hole in a sparse array */
-            if (val && SvOK(*val) && SvPOK(*val)) {
-                if (vparse_add_list(&valp, SvPV_nolen(*val)))
+            if (val) {
+                /* the copy fetches a tied value, once */
+                SV *name = sv_mortalcopy(*val);
+                STRLEN namelen;
+                const char *s;
+                if (!SvOK(name))
+                    continue;
+                s = SvPV(name, namelen);
+                name = newSVpvn_flags(s, namelen, SVs_TEMP | SvUTF8(name));
+                if (is_utf8)
+                    sv_utf8_upgrade(name);
+                else if (!sv_utf8_downgrade(name, 1))
+                    continue; /* no name in bytes can match it */
+                if (vparse_add_list(&valp, SvPV_nolen(name)))
                     return -1;
             }
         }
@@ -225,18 +238,18 @@ _vcard2hash(srcsv, conf)
         memset(&parser, 0, sizeof(struct vparse_state));
         SAVEDESTRUCTOR_X(_free_parser, &parser);
 
+        if ((key = hv_fetch(conf, "is_utf8", 7, 0)) && SvTRUE(*key))
+            is_utf8 = 1;
+
         r = 0;
         if ((key = hv_fetch(conf, "multival", 8, 0)) && SvTRUE(*key))
-            r = _get_keys(aTHX_ key, &parser.multival);
+            r = _get_keys(aTHX_ key, &parser.multival, is_utf8);
 
         if (!r && (key = hv_fetch(conf, "multiparam", 10, 0)) && SvTRUE(*key))
-            r = _get_keys(aTHX_ key, &parser.multiparam);
+            r = _get_keys(aTHX_ key, &parser.multiparam, is_utf8);
 
         if (r)
             croak("error %s", vparse_errstr(PE_NOMEM));
-
-        if ((key = hv_fetch(conf, "is_utf8", 7, 0)) && SvTRUE(*key))
-            is_utf8 = 1;
 
         if ((key = hv_fetch(conf, "barekeys", 8, 0)) && SvTRUE(*key))
             parser.barekeys = 1;

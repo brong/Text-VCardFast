@@ -66,7 +66,8 @@ sub _max_depth {
 sub vcard2hash_c {
     # the input by reference: it is only copied where something has to
     # change in it (which _vcard2hash does for CRs, in C)
-    my $vcard = \$_[0];
+    # (an object is read as its string form, which may be characters)
+    my $vcard = ref $_[0] ? \"$_[0]" : \$_[0];
     my %params = @_[1 .. $#_];
     # (the usual case, no option and the default left alone, without
     # the call)
