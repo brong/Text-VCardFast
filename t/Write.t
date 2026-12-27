@@ -317,4 +317,12 @@ for my $n (("\x01" x 100_000) . "END", "\x01 " . ("a" x 100_000), ("a" x 100_000
   like($text, qr/^TEXT\.X;P=text:v$/m, 'object with a string form: written as that') or diag $text;
 }
 
+# Components as deep as max_depth can allow write without a warning.
+{
+  my @warn;
+  local $SIG{__WARN__} = sub { push @warn, @_ };
+  hash2vcard(vcard2hash(("BEGIN:X\n" x 200) . ("END:X\n" x 200), max_depth => 200));
+  is_deeply(\@warn, [], '200 deep: no warnings');
+}
+
 done_testing;

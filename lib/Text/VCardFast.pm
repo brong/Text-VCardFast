@@ -365,6 +365,8 @@ sub hash2vcard_pp {
 }
 
 sub hash2vcardlines_pp {
+  # nested as deep as the hash is, which max_depth limits for parsed input
+  no warnings 'recursion';
   my $Objects = shift->{objects} // [];
 
   my @Lines;
