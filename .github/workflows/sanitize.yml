@@ -1,0 +1,30 @@
+name: sanitize
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  sanitize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y clang libperl-dev libjson-xs-perl libfile-map-perl
+      - name: Build with ASan and UBSan
+        run: |
+          san="-fsanitize=address,undefined -fno-sanitize-recover=undefined -shared-libasan"
+          perl Makefile.PL CC=clang LD=clang OPTIMIZE="-g -O1 $san" LDDLFLAGS="-shared $san"
+          make
+      - name: Check for lengths cut to 32 bits
+        run: |
+          core=$(perl -MConfig -e 'print "$Config{archlibexp}/CORE"')
+          ccflags=$(perl -MConfig -e 'print $Config{ccflags}')
+          clang -fsyntax-only -Werror=shorten-64-to-32 $ccflags -DVERSION='"0"' -DXS_VERSION='"0"' -I. -isystem "$core" VCardFast.c vparse.c
+      # perl isn't built with ASan, so the runtime has to be preloaded; and
+      # it doesn't free everything at exit, which would count as leaks
+      - name: Test
+        run: |
+          rt=$(clang -print-file-name=libclang_rt.asan-$(uname -m).so)
+          test -f "$rt"
+          ASAN_OPTIONS=detect_leaks=0 LD_PRELOAD=$rt prove -b t/
