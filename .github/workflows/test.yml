@@ -15,7 +15,9 @@ jobs:
     steps:
       # the test cases must keep the line endings they were committed with
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y cpanminus libperl-dev libjson-xs-perl libfile-map-perl
       - if: runner.os == 'macOS'
