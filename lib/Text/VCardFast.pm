@@ -245,17 +245,19 @@ sub _pp_property {
   my @Params;    # [name, value], in order
   if ($Sep eq ';') {
     PARAM: while (1) {
-      $line =~ /\G([^=;:]*)([=;:]?)/gc;
+      # (the ; or : of a bare parameter is only looked at, for the loop
+      # below to read: on a character string, setting pos back over it
+      # would cost a walk along the whole line)
+      $line =~ /\G([^=;:]*+)(=|(?=[;:]))/gc
+        or _pp_die('End of line while parsing parameter key', $line);
       my ($PKey, $PSep) = ($1, $2);
-      _pp_die('End of line while parsing parameter key', $line) if $PSep eq '';
       my ($PName, $PValue, $HasEq);
       if ($PSep eq '=') {
         $PName = _lc($PKey);
         $HasEq = 1;
       }
       else {
-        # a bare parameter (vCard 2.1); the ; or : is read below
-        pos($line)--;
+        # a bare parameter (vCard 2.1)
         if ($args->{barekeys}) {
           $PName = _lc($PKey);
         }
