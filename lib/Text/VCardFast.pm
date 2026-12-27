@@ -527,7 +527,14 @@ sub _drop_ctl { (my $s = shift) =~ tr/\x00-\x08\x0b-\x1f\x7f//d; return $s }
 # "straße" into "STRASSE", which reads back as "strasse"
 sub _uc { (my $s = shift) =~ tr/a-z/A-Z/; return $s }
 
-sub _show { (my $s = shift) =~ s/([^\x20-\x7e])/sprintf '\\x{%x}', ord $1/ge; return "'$s'" }
+# a name for an error message: at most its first 60 characters
+sub _show {
+  my $Name = shift;
+  my $Text = substr($Name, 0, 60);
+  $Text =~ s/([^\x20-\x7e])/sprintf '\\x{%x}', ord $1/ge;
+  $Text .= '...' if length $Name > 60;
+  return "'$Text'";
+}
 
 # a value as written: escaped, with no control characters but TAB
 sub _write_value {

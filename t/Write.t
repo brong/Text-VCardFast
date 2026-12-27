@@ -186,6 +186,13 @@ ok(!eval { hash2vcard(card({ name => 'fn', group => "\x01 item1", value => 'v' }
   ok(!eval { hash2vcard($hash); 1 }, '... and not written with one');
 }
 
+# A refused name is quoted in part, however long it is.
+for my $n (("\x01" x 100_000) . "END", "\x01 " . ("a" x 100_000), ("a" x 100_000) . "\n", ("\x{10ffff}" x 100_000) . ":") {
+  ok(!eval { hash2vcard(card({ name => $n, value => 'v' })); 1 }, 'long bad name: refused');
+  like($@, qr/can't be written/, '... says why');
+  cmp_ok(length $@, '<', 1000, '... in a short message');
+}
+
 # Parameters are written in a fixed order, every time: a croak part way
 # through a hash's parameters must not lose any from the next call.
 {

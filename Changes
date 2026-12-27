@@ -16,6 +16,7 @@ Revision history for Perl extension Text::VCardFast.
 	  (then its first and last 20).  It quoted all of an item starting
 	  in the first 60 octets, so a mismatched END on a 1 MB first card
 	  made a 1 MB message.
+	- a hash2vcard error quotes at most 60 characters of a name
 	- fix: vcard2hash crashed on Windows when given multival or
 	  multiparam
 
