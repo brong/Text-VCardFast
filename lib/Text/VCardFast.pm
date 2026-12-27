@@ -30,7 +30,7 @@ our @EXPORT = qw(
 	hash2vcard
 );
 
-our $VERSION = '0.15';
+our $VERSION = '0.16';
 
 require XSLoader;
 XSLoader::load('Text::VCardFast', $VERSION);
